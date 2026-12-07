@@ -568,6 +568,10 @@ class HtmlParser:
         for offset in range(0, len(text), self.limits.read_chunk_bytes):
             parser.feed(text[offset : offset + self.limits.read_chunk_bytes])
             parser.ready.clear()
+        # HTMLParser может отложить обработку тега до close. Только полная
+        # выборка означает EOF, иначе незавершённый токен ещё может продолжиться.
+        if len(sample) == source.size_bytes:
+            parser.finish()
         return probe_result(
             source,
             adapter_id=self.adapter_id,
