@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import traceback
+from html.parser import HTMLParser
 
 import pytest
 from tests.unit.parsers.builtin._support import collect, contexts_for, source_for
@@ -114,3 +115,20 @@ async def test_unterminated_marked_section_keeps_token_limit(chunk_size: int) ->
     with pytest.raises(SecurityPolicyError) as failure:
         await collect(parser, source, contexts_for(source, content)[1])
     assert failure.value.error_code == "SECURITY_LIMIT_EXCEEDED"
+
+
+async def test_html_probe_flushes_deferred_tokens_only_at_eof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # На новых версиях CPython feed может отложить разбор до close.
+    def defer(parser: HTMLParser, data: str) -> None:
+        parser.rawdata += data
+
+    monkeypatch.setattr(HTMLParser, "feed", defer)
+    content = b'<p title="a > b">text</p>'
+    source = source_for(content, display_name="deferred.html")
+    probe, _ = contexts_for(source, content)
+    parser = HtmlParser(limits=HtmlParserLimits(read_chunk_bytes=1))
+    assert (await parser.probe(source, probe)).supported
+    prefix = HtmlParser(limits=HtmlParserLimits(max_probe_bytes=len(content) - 1))
+    assert not (await prefix.probe(source, probe)).supported

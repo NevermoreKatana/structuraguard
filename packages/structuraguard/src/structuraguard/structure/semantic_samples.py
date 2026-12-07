@@ -10,6 +10,7 @@ from structuraguard.contracts._base import (
     canonical_sha256_value,
 )
 from structuraguard.contracts.common import (
+    ParsePlanKind,
     PhysicalObjectKind,
     PhysicalSourceRef,
     RawScalar,
@@ -28,7 +29,9 @@ from structuraguard.contracts.source import (
     PhysicalNodeKind,
     SourceLocation,
 )
-from structuraguard.exceptions import LLMProviderError
+from structuraguard.exceptions import LLMProviderError, ParseExecutionError
+from structuraguard.parsers.builtin._log_detection import ISO_SYSLOG_EVENT
+from structuraguard.structure._log_json import JsonValue, decode_log_json
 from structuraguard.structure._stream import StreamCheck
 from structuraguard.structure.validation import (
     close_source,
@@ -270,6 +273,68 @@ def physical_values(
                 )
 
 
+def _log_json_paths(
+    text: str, policy: LLMStructurePolicy
+) -> tuple[tuple[str, ...], ...] | None:
+    """Подсказать только полный набор доступных scalar paths; не исправлять JSON."""
+    try:
+        decoded = decode_log_json(text, policy.execution)
+    except ParseExecutionError:
+        # Это optional catalog hint, а не выбор selector или проверка его плана.
+        return None
+    stack: list[tuple[JsonValue, tuple[str, ...]]] = [(decoded, ())]
+    paths: list[tuple[str, ...]] = []
+    while stack:
+        value, path = stack.pop()
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if len(path) >= 30 or not key or len(key) > 256:
+                    return None
+                stack.append((child, (*path, key)))
+        elif isinstance(value, list):
+            # Частичная shape не должна закрепить потерю неподдерживаемых полей.
+            return None
+        else:
+            paths.append(path)
+            if len(paths) > policy.max_fields:
+                return None
+    return tuple(sorted(paths)) or None
+
+
+def _log_json_shapes(
+    entries: dict[str, CatalogEntry],
+    samples: dict[PhysicalSourceRef, PhysicalSample],
+    policy: LLMStructurePolicy,
+) -> tuple[list[CanonicalValue], list[CanonicalValue]]:
+    """Группировать paths проверенных samples, без значений и догадок о типах."""
+    groups: dict[tuple[tuple[str, ...], ...], list[CanonicalValue]] = {}
+    raw_records: list[CanonicalValue] = []
+    for alias, entry in entries.items():
+        sample = samples.get(entry.ref)
+        if (
+            entry.ref.kind is not PhysicalObjectKind.LINE
+            or sample is None
+            or not isinstance(sample.raw_value, StringScalar)
+        ):
+            continue
+        paths = _log_json_paths(sample.raw_value.value, policy)
+        if paths is not None:
+            groups.setdefault(paths, []).append(alias)
+        elif ISO_SYSLOG_EVENT.match(sample.raw_value.value) is not None:
+            # Подтверждённое отдельное syslog-событие сохраняется целиком.
+            # Продолжение stack trace без envelope не объявляется новой записью.
+            raw_records.append(alias)
+    return [
+        {
+            "refs": refs,
+            "selector": "log_json",
+            "offset": 0,
+            "scalar_paths": [list(path) for path in paths],
+        }
+        for paths, refs in groups.items()
+    ], raw_records
+
+
 async def prepare_samples(
     request: StructureAnalysisRequest, replay: Replay, policy: LLMStructurePolicy
 ) -> SemanticSampleCatalog:
@@ -378,6 +443,25 @@ async def prepare_samples(
         raise
     finally:
         await close_source(iterator, primary)
+    # Только подтверждённые дубликаты log blocks/captures убираются из egress.
+    # Полный physical scope выше сохраняется для проверки omissions и lineage.
+    line_projection = (
+        PhysicalObjectKind.LINE in families
+        and families <= {PhysicalObjectKind.LINE, PhysicalObjectKind.BLOCK}
+        and not has_unwrapped_blocks
+        and any(ref.kind is PhysicalObjectKind.LINE for ref in samples)
+        and all(
+            candidate.plan_kind is ParsePlanKind.LOG
+            and all(ref.kind is PhysicalObjectKind.LINE for ref in candidate.evidence)
+            for candidate in ranked
+        )
+    )
+    if line_projection:
+        retained = {
+            ref: entry
+            for ref, entry in retained.items()
+            if ref.kind is PhysicalObjectKind.LINE
+        }
     ordered = [ref for ref in request.manifest.source_index.refs if ref in retained]
     aliases = {ref: f"r{index}" for index, ref in enumerate(ordered)}
     entries = {aliases[ref]: retained[ref] for ref in ordered}
@@ -415,9 +499,14 @@ async def prepare_samples(
             {
                 "ref": aliases[sample.source_ref],
                 "raw": sample.raw_value.model_dump(),
-                "sample_fingerprint": sample.fingerprint,
+                **(
+                    {}
+                    if line_projection
+                    else {"sample_fingerprint": sample.fingerprint}
+                ),
             }
             for sample in request.samples
+            if sample.source_ref in aliases
         ],
         "candidates": [
             {
@@ -447,6 +536,8 @@ async def prepare_samples(
                     },
                 }
                 for item in request.profile.observations[:32]
+                if not line_projection
+                or any(ref in aliases for ref in item.source_refs)
             ],
         },
         "parsing_policy": {
@@ -457,6 +548,11 @@ async def prepare_samples(
             "max_entities": policy.max_entities,
         },
     }
+    shapes, raw_records = _log_json_shapes(entries, samples, policy)
+    if shapes:
+        payload["log_json_shapes"] = shapes
+        if raw_records:
+            payload["log_raw_records"] = raw_records
     if len(canonical_json_value(payload).encode()) > policy.max_payload_bytes:
         raise LLMProviderError(LLMErrorCode.CONTEXT_LIMIT)
     return SemanticSampleCatalog(

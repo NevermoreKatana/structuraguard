@@ -22,6 +22,18 @@ def test_mapper_imports_only_contracts_domain_and_explicit_pure_dependencies() -
     }
     semantic_imports = {
         "_validation_input.py": {"json"},
+        "_tabular_wire.py": {"copy", "structuraguard.llm._structured"},
+        "tabular_execution.py": {"structuraguard.normalization.builtins"},
+        "tabular.py": {
+            "hashlib",
+            "json",
+            "structuraguard.llm",
+            "structuraguard.llm._content",
+            "structuraguard.ports.security",
+            "structuraguard.profiling.pii",
+            "structuraguard.security.classification",
+            "structuraguard.security.scanner",
+        },
         "_semantic_candidates.py": {"structuraguard.profiling.pii"},
         "_semantic_prompt.py": {"structuraguard.llm", "structuraguard.llm._content"},
         "_semantic_validation.py": {

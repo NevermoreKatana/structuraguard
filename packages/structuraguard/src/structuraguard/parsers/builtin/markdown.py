@@ -41,6 +41,7 @@ _MEDIA_TYPES = frozenset({"text/markdown", "text/x-markdown"})
 _EXTENSIONS = frozenset({".md", ".markdown", ".mdown", ".mkd"})
 _HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]+|$)")
 _LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]+")
+_YAML_MAPPING_ITEM = re.compile(r"^ {0,3}-[ \t]+[^\r\n]+:(?:[ \t]|$)")
 _FENCE_START = re.compile(r"^ {0,3}(?P<marker>`{3,}|~{3,})(?:[^`~].*)?$")
 _MAX_PROBE_LINES = 256
 
@@ -66,7 +67,12 @@ def _has_markdown_structure(
 ) -> bool:
     headings = sum(_HEADING.match(line) is not None for line in lines)
     fences = sum(_fence_marker(line) is not None for line in lines)
-    list_items = sum(_LIST_ITEM.match(line) is not None for line in lines)
+    # Список объектов YAML имеет те же '-' markers; без собственных headings
+    # или fences он принадлежит grammar-aware YAML probe, а не Markdown.
+    list_items = sum(
+        _LIST_ITEM.match(line) is not None and _YAML_MAPPING_ITEM.match(line) is None
+        for line in lines
+    )
     inline_links = sum(
         1 for line in lines if "](" in line and "[" in line.partition("](")[0]
     )
@@ -116,7 +122,7 @@ class MarkdownParser:
     """
 
     adapter_id = "builtin.markdown"
-    version = "1.0.0"
+    version = "1.0.1"
     priority = 10
 
     def __init__(self, *, limits: MarkdownParserLimits | None = None) -> None:
@@ -135,7 +141,7 @@ class MarkdownParser:
         source: SourceArtifact,
         context: ProbeContext,
     ) -> ProbeResult:
-        """Подтвердить Markdown только по bounded structural markers."""
+        """Проверить markers; Markdown suffix допускает lossless text fallback."""
 
         sample = await read_probe_sample(source, context, self._limits)
         binary = binary_container_probe(
@@ -152,7 +158,7 @@ class MarkdownParser:
             limits=self._limits,
         )
         lines = probe_lines(text, max_lines=_MAX_PROBE_LINES)
-        supported = is_text_like(text) and _has_markdown_structure(
+        structured = is_text_like(text) and _has_markdown_structure(
             lines,
             allow_inline_links=_has_markdown_advisory(source),
         )
@@ -160,7 +166,7 @@ class MarkdownParser:
             kind=ProbeSignalKind.INTERNAL_STRUCTURE,
             outcome=(
                 ProbeSignalOutcome.MATCH
-                if supported
+                if structured
                 else ProbeSignalOutcome.INCONCLUSIVE
             ),
         )
@@ -169,6 +175,24 @@ class MarkdownParser:
             media_types=_MEDIA_TYPES,
             extensions=_EXTENSIONS,
         )
+        fallback = (
+            not structured
+            and is_text_like(text)
+            and any(
+                signal.kind is ProbeSignalKind.EXTENSION
+                and signal.outcome is ProbeSignalOutcome.MATCH
+                for signal in advisory
+            )
+        )
+        supported = structured or fallback
+        signals: tuple[ProbeSignal, ...] = (structure, *advisory)
+        if fallback:
+            signals += (
+                ProbeSignal(
+                    kind=ProbeSignalKind.CONTENT_MEDIA_TYPE,
+                    outcome=ProbeSignalOutcome.MATCH,
+                ),
+            )
         return ProbeResult(
             source=source.ref,
             adapter_id=self.adapter_id,
@@ -177,9 +201,11 @@ class MarkdownParser:
             confidence=detection.confidence if supported else Decimal("0"),
             detected_media_type="text/markdown" if supported else None,
             detected_encoding=detection.reported_encoding,
-            warnings=detection.warnings,
-            format_id="md" if supported else None,
-            signals=(structure, *advisory),
+            warnings=tuple(sorted({*detection.warnings, "PARSER_EXTENSION_FALLBACK"}))
+            if fallback
+            else detection.warnings,
+            format_id="markdown" if supported else None,
+            signals=signals,
         )
 
     def parse(

@@ -49,7 +49,11 @@ def test_ci_enforces_locked_read_only_m01_quality_gates() -> None:
     assert 'python-version: "3.12"' in package
     assert "uv lock --check" in package
     assert "uv sync --all-packages --locked --group dev" in package
-    assert "make test-build" in package
+    export = package.index("uv export --locked --only-group dev --no-emit-workspace")
+    cache = package.index(
+        '--constraints "$RUNNER_TEMP/build-constraints.txt" hatchling'
+    )
+    assert export < cache < package.index("make test-build")
 
     database = _job_body(workflow, "database")
     assert 'python-version: "3.12"' in database

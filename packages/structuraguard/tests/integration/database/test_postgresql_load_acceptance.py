@@ -82,7 +82,7 @@ async def test_decimal_and_utc_values_survive_real_insert_and_update(
     assert await contents(db, "typed") == ((2, amount, occurred),)
 
 
-async def test_generated_primary_key_is_explicitly_rejected_without_consuming_sequence(
+async def test_generated_primary_key_is_consumed_only_once_across_dry_run_and_replay(
     ledger_db: LedgerDatabase, pg_dsn: str
 ) -> None:
     db = ledger_db.db
@@ -104,11 +104,10 @@ async def test_generated_primary_key_is_explicitly_rejected_without_consuming_se
             )
         ),
     )
-    plan = await case.loader.dry_run(case.request.snapshot)
-    assert not plan.ready
     before = await ledger_db.unchanged()
-    with pytest.raises(LoadError, match="LOAD_VALIDATION_REJECTED"):
-        await case.loader.execute(case.request)
+    plan = await case.loader.dry_run(case.request.snapshot)
+    assert plan.ready, plan.blockers
+    assert (plan.planned_inserts, plan.planned_updates) == (1, 0)
     assert await ledger_db.unchanged() == before
     assert await contents(db, "generated_key") == ()
     async with db.engine.connect() as connection:
@@ -117,6 +116,17 @@ async def test_generated_primary_key_is_explicitly_rejected_without_consuming_se
                 f'SELECT last_value,is_called FROM "{db.schema}".generated_key_id_seq'
             )
         ).one() == (1, False)
+
+    result = await case.loader.execute(case.request)
+    assert (result.inserted, result.updated, result.replayed) == (1, 0, False)
+    assert (await case.loader.execute(case.request)).replayed
+    assert await contents(db, "generated_key") == ((1, 20),)
+    async with db.engine.connect() as connection:
+        assert (
+            await connection.exec_driver_sql(
+                f'SELECT last_value,is_called FROM "{db.schema}".generated_key_id_seq'
+            )
+        ).one() == (1, True)
 
 
 async def wait_for_lock(db: LedgerDatabase, pid: int) -> None:

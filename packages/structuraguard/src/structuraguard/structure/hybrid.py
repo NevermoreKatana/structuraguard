@@ -8,7 +8,11 @@ from datetime import datetime
 from decimal import Context, Decimal, localcontext
 from time import monotonic
 
-from structuraguard.contracts.analysis import StructureAnalysisOptions
+from structuraguard.contracts.analysis import (
+    ExplicitRecordGrouping,
+    LogRecordSelector,
+    StructureAnalysisOptions,
+)
 from structuraguard.contracts.common import (
     IssueSeverity,
     ParsePlanKind,
@@ -24,8 +28,11 @@ from structuraguard.contracts.document_semantics import (
     DocumentSpanGrouping,
     DocumentSpanSelector,
 )
+from structuraguard.contracts.execution import ParseExecutionIssue
 from structuraguard.contracts.llm import LLMCallRecord, LLMErrorCode
 from structuraguard.contracts.parsing import (
+    LogJsonSelector,
+    LogParsePlan,
     ParsePlan,
     ParsePlanValidationRequest,
     PhysicalSample,
@@ -58,6 +65,7 @@ from structuraguard.structure.document_entities import DocumentEntityExtractor
 from structuraguard.structure.llm_analysis import LLMStructureAnalyzer
 from structuraguard.structure.semantic_samples import (
     Replay,
+    _blocks_represent_lines,
     open_replay,
 )
 from structuraguard.structure.validation import (
@@ -120,6 +128,7 @@ class HybridAnalysis:
     unresolved_refs: tuple[PhysicalSourceRef, ...] = ()
     unresolved_blocks: int = 0
     provider_metadata: tuple[LLMCallRecord, ...] = ()
+    execution_issue: ParseExecutionIssue | None = None
 
 
 def _sample_values(
@@ -158,6 +167,9 @@ def _sample_values(
             StringScalar(value=line.text),
             line.location,
         )
+    # Дубликаты log blocks не должны вытеснять следующие LINE из head/tail sample.
+    if batch.parser_id == "builtin.log" and _blocks_represent_lines(batch):
+        return
     for block in batch.blocks:
         if block.text is not None:
             yield (
@@ -566,6 +578,7 @@ class HybridStructureAnalyzer:
             self.provider, self.policy.budget, clock=self.clock, monotonic=self.timer
         )
         issues: tuple[ValidationIssue, ...] = ()
+        execution_issue: ParseExecutionIssue | None = None
         try:
             if (
                 capture.document
@@ -615,18 +628,20 @@ class HybridStructureAnalyzer:
             ).propose(request, replay=replay)
             if isinstance(proposed, StructurePlanCreated):
                 evidence = proposed.plan.confidence
+                agrees = base is not None and (
+                    self._shape(base) == self._shape(proposed.plan)
+                    or self._log_json_refinement(base, proposed.plan)
+                )
                 agreement = (
                     Decimal(1)
-                    if base is not None
-                    and self._shape(base) == self._shape(proposed.plan)
+                    if agrees
                     else Decimal("0.85")
                     if evidence >= Decimal("0.85")
                     else Decimal("0.5")
                 )
                 issues = (
                     (semantic_issue("SEMANTIC_PLAN_DISAGREEMENT"),)
-                    if base is not None
-                    and self._shape(base) != self._shape(proposed.plan)
+                    if base is not None and not agrees
                     else ()
                 )
                 if len(profile.candidates) > 1:
@@ -652,6 +667,7 @@ class HybridStructureAnalyzer:
             issues = proposed.issues
         except LLMProviderError as error:
             issues = (semantic_issue(error.error_code),)
+            execution_issue = error.execution_issue
         finally:
             if self.last_analysis is not None:
                 self.last_analysis = replace(
@@ -677,6 +693,7 @@ class HybridStructureAnalyzer:
                 assess(base.confidence, Decimal(1), Decimal(1), Decimal("0.2")),
                 issues,
                 calls=run.calls,
+                execution_issue=execution_issue,
             )
         assert self.last_analysis is not None
         return replace(
@@ -686,6 +703,56 @@ class HybridStructureAnalyzer:
                 semantic_issue("SEMANTIC_UNRESOLVED_SOURCE", unresolved[:64]),
             )[: self.policy.max_issues],
             provider_metadata=run.calls,
+            execution_issue=execution_issue,
+        )
+
+    @staticmethod
+    def _log_json_refinement(base: ParsePlan, proposed: ParsePlan) -> bool:
+        """Проверенные варианты событий уточняют raw records без смены границ."""
+        if not isinstance(base, LogParsePlan) or not isinstance(proposed, LogParsePlan):
+            return False
+        if (
+            base.line_refs != proposed.line_refs
+            or base.max_lines_per_record != 1
+            or proposed.max_lines_per_record != 1
+            or len(base.fields) != 1
+            or not isinstance(base.fields[0].selector, LogRecordSelector)
+            or len(base.entities) != 1
+            or any(
+                not isinstance(field.selector, LogJsonSelector | LogRecordSelector)
+                or (
+                    isinstance(field.selector, LogJsonSelector)
+                    and field.selector.line_offset != 0
+                )
+                for field in proposed.fields
+            )
+        ):
+            return False
+        before = base.entities[0]
+        if (
+            not isinstance(before.grouping, ExplicitRecordGrouping)
+            or before.parent_entity_id
+            or before.identity_field_ids
+        ):
+            return False
+        records: list[tuple[PhysicalSourceRef, ...]] = []
+        for entity in proposed.entities:
+            if (
+                not isinstance(entity.grouping, ExplicitRecordGrouping)
+                or entity.parent_entity_id
+                or entity.identity_field_ids
+            ):
+                return False
+            group = set(entity.grouping.records)
+            if entity.grouping.records != tuple(
+                record for record in before.grouping.records if record in group
+            ):
+                return False
+            records.extend(entity.grouping.records)
+        return (
+            all(len(record) == 1 for record in records)
+            and len(records) == len(before.grouping.records)
+            and set(records) == set(before.grouping.records)
         )
 
     @staticmethod
@@ -735,6 +802,7 @@ class HybridStructureAnalyzer:
         unresolved: tuple[PhysicalSourceRef, ...] = (),
         unresolved_blocks: int = 0,
         calls: tuple[LLMCallRecord, ...] = (),
+        execution_issue: ParseExecutionIssue | None = None,
     ) -> HybridAnalysis:
         if any(issue.code == LLMErrorCode.UNSAFE_CONTENT for issue in issues):
             plan = None
@@ -765,6 +833,7 @@ class HybridStructureAnalyzer:
                 open_replay(replay),
             )
             if validation.decision is not ValidationDecision.ACCEPTED:
+                execution_issue = validation.execution_issue
                 plan = None
                 issues = (*issues, *validation.issues)
                 score = assess()
@@ -782,4 +851,5 @@ class HybridStructureAnalyzer:
             unresolved,
             unresolved_blocks,
             calls,
+            execution_issue,
         )

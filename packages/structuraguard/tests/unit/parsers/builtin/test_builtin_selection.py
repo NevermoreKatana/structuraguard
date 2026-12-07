@@ -60,20 +60,20 @@ def test_builtin_json_parsers_returns_two_independent_adapters() -> None:
 @pytest.mark.parametrize(
     ("content", "display_name", "media_type", "expected_adapter", "format_id"),
     (
-        (b"", "empty.log", "text/x-log", "builtin.text", "txt"),
+        (b"", "empty.log", "text/x-log", "builtin.log", "log"),
         (
             b"ordinary prose without structural markers\n",
             "claimed.md",
             "text/markdown",
-            "builtin.text",
-            "txt",
+            "builtin.markdown",
+            "markdown",
         ),
         (
             b"# Content wins over the extension\n",
             "claimed.txt",
             "text/plain",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             b"2026-09-02 10:45:01 INFO first\n2026-09-02 10:45:02 ERROR second\n",
@@ -86,15 +86,15 @@ def test_builtin_json_parsers_returns_two_independent_adapters() -> None:
             b'{"level":"INFO"}\n{"level":"ERROR"}\n',
             "claimed.log",
             "text/x-log",
-            "builtin.text",
-            "txt",
+            "builtin.log",
+            "log",
         ),
         (
             b"- level=INFO user=alice\n- level=ERROR user=bob\n",
             "notes.md",
             "text/markdown",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             _UNKNOWN_KV_LINE * 2,
@@ -118,7 +118,7 @@ def test_builtin_json_parsers_returns_two_independent_adapters() -> None:
             "embedded-log.md",
             "text/markdown",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             b"~~~text\n"
@@ -130,14 +130,14 @@ def test_builtin_json_parsers_returns_two_independent_adapters() -> None:
             "embedded-access-log.md",
             "text/markdown",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             b"```\nlevel=INFO user=alice\nlevel=ERROR user=bob\n```\n",
             "embedded-kv.md",
             "text/markdown",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             b"2026-09-02 10:45:01 INFO see [docs](https://example.invalid/1)\n"
@@ -153,7 +153,7 @@ def test_builtin_json_parsers_returns_two_independent_adapters() -> None:
             "links.md",
             "text/markdown",
             "builtin.markdown",
-            "md",
+            "markdown",
         ),
         (
             b"Read [one](https://example.invalid/1) here.\n"

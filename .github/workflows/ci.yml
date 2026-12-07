@@ -106,5 +106,10 @@ jobs:
         run: uv lock --check
       - name: Sync environment
         run: uv sync --all-packages --locked --group dev
+      - name: Cache locked build dependencies for the offline sdist rebuild
+        run: |
+          uv export --locked --only-group dev --no-emit-workspace > "$RUNNER_TEMP/build-constraints.txt"
+          uv pip install --only-binary :all: --target "$RUNNER_TEMP/build-deps" \
+            --constraints "$RUNNER_TEMP/build-constraints.txt" hatchling
       - name: Verify wheel and sdist
         run: make test-build

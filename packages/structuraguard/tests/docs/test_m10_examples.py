@@ -70,20 +70,21 @@ async def main():
     )
     assert before == (data.canonical_json(), db.canonical_json())
     assert result.classification is DataClassification.RESTRICTED
-    assert result.status is PipelineStatus.NEEDS_REVIEW
     assert provider.call_count == len(router.calls) == len(scanner.requests) == int(active)
     group = result.groups[0]
     if active:
         selected = {i for choice in group.choices for i in choice.selected_candidate_ids}
         targets = [c.mapping.target for c in group.candidates.columns if c.candidate_id in selected]
         assert targets == [CatalogColumnRef(table_id='public.customers', column_id='email')]
-        assert result.action == 'confirm'
+        assert result.status is PipelineStatus.COMPLETED
+        assert result.action == 'auto'
         assert (group.decision is None) == (scenario == 'metadata_only')
         assert group.calls[0].provider_id == 'fake'
         assert group.calls[0].prompt.fingerprint == group.prompt.fingerprint
         assert 'person@example.org' not in scanner.payloads[0]
         assert 'suppliers' not in scanner.payloads[0]
     else:
+        assert result.status is PipelineStatus.NEEDS_REVIEW
         assert group.decision is None
         assert ('LLM_DISABLED' if scenario == 'no_llm' else 'NO_ADMISSIBLE_CANDIDATES') in group.reasons
         assert result.action == ('confirm' if scenario == 'no_llm' else 'reject')

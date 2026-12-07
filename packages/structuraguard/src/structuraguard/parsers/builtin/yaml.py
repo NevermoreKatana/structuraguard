@@ -18,10 +18,13 @@ from structuraguard.contracts.source import (
     PhysicalMetadataEntry,
     PhysicalNodeKind,
     ProbeResult,
+    ProbeSignalKind,
     SourceArtifact,
 )
 from structuraguard.ports.source import ParseContext, ProbeContext
 
+from ._common import probe_lines
+from ._log_detection import has_syslog_envelopes
 from ._markup import (
     Budget,
     MarkupDocument,
@@ -451,6 +454,7 @@ class YamlParser:
         # CSV cell не даёт YAML права отклонять весь источник во время selection.
         candidate = (
             bool(head)
+            and not has_syslog_envelopes(probe_lines(text, max_lines=256))
             and not head.startswith(("<", '"'))
             and (
                 head.startswith(
@@ -461,6 +465,7 @@ class YamlParser:
             )
         )
         supported = False
+        signal_kind = ProbeSignalKind.INTERNAL_STRUCTURE
         if (len(sample) < source.size_bytes and head.startswith(("{", "["))) or (
             len(sample) == source.size_bytes and _is_json_family(text)
         ):
@@ -500,6 +505,18 @@ class YamlParser:
                 allow_incomplete=len(sample) < source.size_bytes,
             )
             supported = bool(unit.trees)
+            # Непомеченный плоский список строк также является Markdown.
+            # Он допустим для YAML adapter, но не сильнее Markdown list markers.
+            if (
+                head.startswith("- ")
+                and all(
+                    line.startswith("- ") for line in text.splitlines() if line.strip()
+                )
+                and not any(
+                    node.node_kind is PhysicalNodeKind.MAPPING for node in unit.trees
+                )
+            ):
+                signal_kind = ProbeSignalKind.CONTENT_MEDIA_TYPE
         return probe_result(
             source,
             adapter_id=self.adapter_id,
@@ -510,6 +527,7 @@ class YamlParser:
             ),
             extensions=frozenset({".yaml", ".yml"}),
             encoding="utf-8",
+            signal_kind=signal_kind,
             warnings=(
                 "YAML_SCALARS_NOT_COERCED",
                 "YAML_ALIASES_NOT_EXPANDED",
