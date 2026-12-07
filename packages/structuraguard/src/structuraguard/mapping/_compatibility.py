@@ -11,6 +11,7 @@ from structuraguard.domain.constraint_values import (
     JSON_SCALAR_KINDS,
     json_scalar_target,
 )
+from structuraguard.domain.serialized_timestamps import timestamp_type_supported
 
 from ._aliases import concepts
 from ._names import normalize_name
@@ -76,6 +77,34 @@ def serialized_scalar_compatible(field: NormalizedFieldProfile, target: str) -> 
             p.code == ("iso_date" if target == "date" else "canonical_uuid")
             and p.count == field.non_null_count
             for p in field.patterns
+        )
+    )
+
+
+def serialized_timestamp_compatible(
+    field: NormalizedFieldProfile, column: ColumnCatalog, dialect: str
+) -> bool:
+    """Полное покрытие строгой сериализации не требует вывода типа по выборке."""
+    if dialect != "postgresql" or column.inspection is None:
+        return False
+    data_type = column.inspection.data_type
+    if not timestamp_type_supported(data_type):
+        return False
+    reasons = set(field.reasons) | set(field.inference.reasons)
+    if reasons & {
+        "mixed_kinds",
+        "locale_ambiguity",
+        "currency_ambiguity",
+        "parse_issues",
+        "declared_type_conflict",
+    }:
+        return False
+    code = "iso_timestamp_aware" if data_type.timezone else "iso_timestamp_local"
+    return (
+        field.non_null_count > 0
+        and field.string_count == field.non_null_count
+        and any(
+            p.code == code and p.count == field.non_null_count for p in field.patterns
         )
     )
 
@@ -248,6 +277,10 @@ def type_compatibility(
             "unknown", Decimal(0), tuple(sorted(blockers | {"TYPE_UNKNOWN"}))
         )
     target = data_type.canonical_type
+    if serialized_timestamp_compatible(field, column, dialect):
+        blockers.discard("SOURCE_EVIDENCE_CONFLICT")
+        blockers.discard("TYPE_EVIDENCE_INCOMPLETE")
+        return Compatibility("compatible", Decimal(1), tuple(sorted(blockers)))
     if target == "text" and data_type.length is not None and field.max_length is None:
         blockers.add("LENGTH_VALIDATION_REQUIRED")
     observed = {k.name for k in field.observed_kinds if k.count and k.name != "null"}

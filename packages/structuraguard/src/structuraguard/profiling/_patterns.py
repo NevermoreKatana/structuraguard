@@ -23,6 +23,7 @@ from structuraguard.contracts.profiling import (
 from structuraguard.domain.pii_patterns import russian_inn as _inn
 from structuraguard.domain.scalar_grammar import date_candidates
 from structuraguard.domain.scalar_grammar import decimal_candidates as _numbers
+from structuraguard.domain.serialized_timestamps import parse_timestamp
 
 _EMAIL = re.compile(
     r"[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\.[A-Za-z]{2,63}",
@@ -48,6 +49,12 @@ class Scan:
 
 
 def _dates(text: str, locale: LocalePolicy, result: Scan) -> None:
+    timestamp = parse_timestamp(text)
+    if timestamp is not None:
+        if timestamp.tzinfo is not None:
+            result.patterns.add("iso_timestamp_aware")
+        if timestamp.tzinfo is None or not timestamp.utcoffset():
+            result.patterns.add("iso_timestamp_local")
     dates = date_candidates(text, locale)
     if dates:
         result.patterns.add("date")

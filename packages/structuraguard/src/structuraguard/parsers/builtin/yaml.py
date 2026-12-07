@@ -21,10 +21,12 @@ from structuraguard.contracts.source import (
     ProbeSignalKind,
     SourceArtifact,
 )
+from structuraguard.exceptions import ParserError
 from structuraguard.ports.source import ParseContext, ProbeContext
 
+from ._application_log import has_log_envelopes
+from ._log_detection import single_syslog
 from ._common import probe_lines
-from ._log_detection import has_syslog_envelopes
 from ._markup import (
     Budget,
     MarkupDocument,
@@ -394,6 +396,29 @@ def _is_json_family(text: str) -> bool:
     return True
 
 
+def _is_mixed_markdown_list(text: str) -> bool:
+    """Смена bullet marker допустима в Markdown, но не в YAML sequence.
+
+    Только полный список простых scalar-строк: mapping, indentation и YAML
+    tags/aliases не должны терять свою диагностику из-за соседнего Markdown.
+    """
+
+    markers: set[str] = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        stripped = line.lstrip(" ")
+        if len(line) - len(stripped) > 3 or not stripped.startswith(
+            ("- ", "+ ", "* ", "-\t", "+\t", "*\t")
+        ):
+            return False
+        scalar = stripped[2:].strip()
+        if not scalar or ": " in scalar or scalar.startswith(("!", "&", "*", "[", "{")):
+            return False
+        markers.add(stripped[0])
+    return len(markers) > 1
+
+
 class YamlParser:
     """Извлечь иерархию YAML через SafeLoader events без Python constructors.
 
@@ -452,12 +477,17 @@ class YamlParser:
         )
         # Структура начинается в первой значимой строке. Двоеточие в последующей
         # CSV cell не даёт YAML права отклонять весь источник во время selection.
+        lines = probe_lines(text, max_lines=256)
         candidate = (
             bool(head)
-            and not has_syslog_envelopes(probe_lines(text, max_lines=256))
+            and not has_log_envelopes(lines)
+            and not single_syslog(
+                source.display_name, lines, complete=len(sample) == source.size_bytes
+            )
             and not head.startswith(("<", '"'))
             and (
-                head.startswith(
+                head == "-"
+                or head.startswith(
                     ("---", "%YAML", "%TAG", "- ", "!!", "{", "[", "? ", "&")
                 )
                 or ": " in head
@@ -495,28 +525,43 @@ class YamlParser:
                 ended |= line.startswith("...") and (
                     len(line) == 3 or line[3] in " \t\r\n"
                 )
-            unit = await _document(
-                "".join(first_parts),
-                source=source,
-                budget=budget,
-                limits=self.limits,
-                document_index=0,
-                line_offset=0,
-                allow_incomplete=len(sample) < source.size_bytes,
-            )
-            supported = bool(unit.trees)
-            # Непомеченный плоский список строк также является Markdown.
-            # Он допустим для YAML adapter, но не сильнее Markdown list markers.
-            if (
-                head.startswith("- ")
-                and all(
-                    line.startswith("- ") for line in text.splitlines() if line.strip()
+            try:
+                unit = await _document(
+                    "".join(first_parts),
+                    source=source,
+                    budget=budget,
+                    limits=self.limits,
+                    document_index=0,
+                    line_offset=0,
+                    allow_incomplete=len(sample) < source.size_bytes,
                 )
-                and not any(
-                    node.node_kind is PhysicalNodeKind.MAPPING for node in unit.trees
-                )
-            ):
-                signal_kind = ProbeSignalKind.CONTENT_MEDIA_TYPE
+            except ParserError as error:
+                # Не позволять эвристическому YAML candidate запрещать
+                # нормативный CommonMark список до probe Markdown adapter.
+                if not (
+                    len(sample) == source.size_bytes
+                    and error.error_code == "PARSER_MALFORMED_INPUT"
+                    and error.details.get("reason") == "invalid_yaml"
+                    and _is_mixed_markdown_list(text)
+                ):
+                    raise
+            else:
+                supported = bool(unit.trees)
+                # Непомеченный плоский список строк также является Markdown.
+                # Он допустим для YAML adapter, но не сильнее Markdown list markers.
+                if (
+                    head.startswith("- ")
+                    and all(
+                        line.startswith("- ")
+                        for line in text.splitlines()
+                        if line.strip()
+                    )
+                    and not any(
+                        node.node_kind is PhysicalNodeKind.MAPPING
+                        for node in unit.trees
+                    )
+                ):
+                    signal_kind = ProbeSignalKind.CONTENT_MEDIA_TYPE
         return probe_result(
             source,
             adapter_id=self.adapter_id,

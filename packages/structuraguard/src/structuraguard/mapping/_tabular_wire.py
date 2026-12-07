@@ -71,7 +71,12 @@ class TabularImportWireResponse(SensitiveMappingContract):
 
 def as_public_suggestion(wire: TabularImportWireResponse) -> TabularImportSuggestion:
     """Развернуть явное решение модели без выбора смысла, repair или потери частей."""
-    if wire.decision != "map":
+    # Явное исключение всех источников сохраняет покрытие для диагностики
+    # отсутствующей обязательной колонки; неоднозначный выбор copy/split не binding.
+    omitted_all = wire.decision == "ambiguous" and all(
+        field.operation == "omit" for field in wire.fields
+    )
+    if wire.decision != "map" and not omitted_all:
         return TabularImportSuggestion(
             decision=wire.decision,
             assignments=(),
@@ -133,11 +138,11 @@ def as_public_suggestion(wire: TabularImportWireResponse) -> TabularImportSugges
                     )
                 assignments.append(item)
     return TabularImportSuggestion(
-        decision="map",
+        decision=wire.decision,
         assignments=tuple(assignments),
         omissions=tuple(omissions),
         confidence=wire.confidence,
-        reason="semantic_equivalence",
+        reason="ambiguous" if omitted_all else "semantic_equivalence",
     )
 
 

@@ -1,6 +1,7 @@
 """M5 candidates → bounded LLM при необходимости → независимая оценка и validation."""
 
 import asyncio
+import re
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Iterator
 from dataclasses import dataclass, replace
@@ -28,11 +29,12 @@ from structuraguard.contracts.document_semantics import (
     DocumentSpanGrouping,
     DocumentSpanSelector,
 )
-from structuraguard.contracts.execution import ParseExecutionIssue
+from structuraguard.contracts.execution import ParseExecutionIssue, ParsePlanOptions
 from structuraguard.contracts.llm import LLMCallRecord, LLMErrorCode
 from structuraguard.contracts.parsing import (
     LogJsonSelector,
     LogParsePlan,
+    LogTokenSelector,
     ParsePlan,
     ParsePlanValidationRequest,
     PhysicalSample,
@@ -43,6 +45,9 @@ from structuraguard.contracts.parsing import (
     StructurePlanCreated,
     StructureProfile,
     StructureRejected,
+    TabularColumnSelector,
+    TabularParsePlan,
+    TabularRowGrouping,
 )
 from structuraguard.contracts.semantic import (
     LLMAnalysisContext,
@@ -54,11 +59,15 @@ from structuraguard.contracts.source import (
     ExtractedDatasetManifest,
     PhysicalNodeKind,
     SourceLocation,
+    TabularCellLocation,
 )
-from structuraguard.exceptions import LLMProviderError
+from structuraguard.contracts.structure import TabularObservation
+from structuraguard.domain.column_labels import recognizable_headers
+from structuraguard.exceptions import LLMProviderError, ParseExecutionError
 from structuraguard.llm.run import LLMRunProvider, utc_now
 from structuraguard.ports.llm import LLMProvider
 from structuraguard.ports.security import SecurityScanner
+from structuraguard.structure._log_json import decode_log_json_record, select_log_json
 from structuraguard.structure.analysis import DeterministicStructureAnalyzer
 from structuraguard.structure.chunking import ChunkedSource
 from structuraguard.structure.document_entities import DocumentEntityExtractor
@@ -66,6 +75,7 @@ from structuraguard.structure.llm_analysis import LLMStructureAnalyzer
 from structuraguard.structure.semantic_samples import (
     Replay,
     _blocks_represent_lines,
+    _has_envelope_timestamp,
     open_replay,
 )
 from structuraguard.structure.validation import (
@@ -628,9 +638,24 @@ class HybridStructureAnalyzer:
             ).propose(request, replay=replay)
             if isinstance(proposed, StructurePlanCreated):
                 evidence = proposed.plan.confidence
-                agrees = base is not None and (
-                    self._shape(base) == self._shape(proposed.plan)
-                    or self._log_json_refinement(base, proposed.plan)
+                full_header = (
+                    self.policy.structural.corroborate_delimited_header
+                    and self._full_csv_header(proposed.plan, manifest, profile, samples)
+                )
+                # Полное 1:1 покрытие проверено независимо от текста ответа и self_confidence.
+                if full_header:
+                    evidence = max(evidence, Decimal("0.9"))
+                agrees = full_header or (
+                    base is not None
+                    and (
+                        self._shape(base) == self._shape(proposed.plan)
+                        or self._log_json_refinement(
+                            base,
+                            proposed.plan,
+                            samples,
+                            self.policy.structural.execution,
+                        )
+                    )
                 )
                 agreement = (
                     Decimal(1)
@@ -644,7 +669,7 @@ class HybridStructureAnalyzer:
                     if base is not None and not agrees
                     else ()
                 )
-                if len(profile.candidates) > 1:
+                if len(profile.candidates) > 1 and not full_header:
                     issues = (
                         *issues,
                         semantic_issue("SEMANTIC_CANDIDATE_DISAGREEMENT"),
@@ -707,22 +732,38 @@ class HybridStructureAnalyzer:
         )
 
     @staticmethod
-    def _log_json_refinement(base: ParsePlan, proposed: ParsePlan) -> bool:
+    def _log_json_refinement(
+        base: ParsePlan,
+        proposed: ParsePlan,
+        samples: tuple[PhysicalSample, ...] = (),
+        options: ParsePlanOptions | None = None,
+    ) -> bool:
         """Проверенные варианты событий уточняют raw records без смены границ."""
         if not isinstance(base, LogParsePlan) or not isinstance(proposed, LogParsePlan):
             return False
         if (
             base.line_refs != proposed.line_refs
-            or base.max_lines_per_record != 1
-            or proposed.max_lines_per_record != 1
+            or base.max_lines_per_record != proposed.max_lines_per_record
             or len(base.fields) != 1
             or not isinstance(base.fields[0].selector, LogRecordSelector)
             or len(base.entities) != 1
             or any(
-                not isinstance(field.selector, LogJsonSelector | LogRecordSelector)
+                not isinstance(
+                    field.selector,
+                    LogJsonSelector | LogRecordSelector | LogTokenSelector,
+                )
                 or (
                     isinstance(field.selector, LogJsonSelector)
                     and field.selector.line_offset != 0
+                )
+                or (
+                    isinstance(field.selector, LogTokenSelector)
+                    and (
+                        field.selector.token_index != 0
+                        or field.selector.line_offset != 0
+                        or field.selector.delimiter != "whitespace"
+                        or field.semantic_type != "string"
+                    )
                 )
                 for field in proposed.fields
             )
@@ -736,11 +777,59 @@ class HybridStructureAnalyzer:
         ):
             return False
         records: list[tuple[PhysicalSourceRef, ...]] = []
+        verified_timestamps = {
+            sample.source_ref
+            for sample in samples
+            if sample.source_ref.kind is PhysicalObjectKind.LINE
+            and isinstance(sample.raw_value, StringScalar)
+            and _has_envelope_timestamp(sample.raw_value.value)
+        }
+        fields = {field.field_id: field for field in proposed.fields}
+        sample_texts = {
+            sample.source_ref: sample.raw_value.value
+            for sample in samples
+            if isinstance(sample.raw_value, StringScalar)
+        }
         for entity in proposed.entities:
             if (
                 not isinstance(entity.grouping, ExplicitRecordGrouping)
                 or entity.parent_entity_id
                 or entity.identity_field_ids
+            ):
+                return False
+            selections = [fields[field].selector for field in entity.field_ids]
+            json_selectors = [
+                selector
+                for selector in selections
+                if isinstance(selector, LogJsonSelector)
+            ]
+            if json_selectors:
+                for record in entity.grouping.records:
+                    if len(record) == 1:
+                        continue
+                    if any(ref not in sample_texts for ref in record):
+                        return False
+                    try:
+                        _, payload = decode_log_json_record(
+                            tuple(sample_texts[ref] for ref in record),
+                            options or ParsePlanOptions(),
+                        )
+                        for selector in json_selectors:
+                            select_log_json(payload, selector.path)
+                    except ParseExecutionError:
+                        return False
+            # Approval требует доказательства для каждой строки группы, не только
+            # нескольких source_refs поля; произвольный log_piece не refinement.
+            if any(
+                isinstance(selector, LogTokenSelector) for selector in selections
+            ) and (
+                not any(
+                    isinstance(selector, LogJsonSelector) for selector in selections
+                )
+                or any(
+                    record[0] not in verified_timestamps
+                    for record in entity.grouping.records
+                )
             ):
                 return False
             group = set(entity.grouping.records)
@@ -749,11 +838,131 @@ class HybridStructureAnalyzer:
             ):
                 return False
             records.extend(entity.grouping.records)
-        return (
-            all(len(record) == 1 for record in records)
-            and len(records) == len(before.grouping.records)
-            and set(records) == set(before.grouping.records)
+        return len(records) == len(before.grouping.records) and set(records) == set(
+            before.grouping.records
         )
+
+    @staticmethod
+    def _full_csv_header(
+        plan: ParsePlan,
+        manifest: ExtractedDatasetManifest,
+        profile: StructureProfile,
+        samples: tuple[PhysicalSample, ...],
+    ) -> bool:
+        """Сверить выбранный моделью заголовок и все строки с независимым физическим профилем."""
+        if (
+            manifest.parser_id != "builtin.delimited"
+            or not isinstance(plan, TabularParsePlan)
+            or plan.header_row != 0
+            or plan.data_start_row != 1
+            or plan.footer_start_row is not None
+            or plan.repeated_header_rows
+            or len(plan.entities) != 1
+            or not profile.coverage
+            or not profile.coverage.complete
+        ):
+            return False
+        group = plan.entities[0].grouping
+        if not isinstance(group, TabularRowGrouping) or group.rows_per_entity != 1:
+            return False
+        if not profile.candidates or any(
+            c.plan_kind is not ParsePlanKind.TABULAR
+            or c.assessment is None
+            or c.assessment.blockers
+            for c in profile.candidates
+        ):
+            return False
+        observations = [
+            o.observation
+            for o in profile.observations
+            if isinstance(o.observation, TabularObservation)
+        ]
+        if any(
+            o.role
+            in {"empty", "footer", "summary", "meta", "merged", "repeated_header"}
+            for o in observations
+        ):
+            return False
+        shapes = [o for o in observations if o.role == "shape"]
+        if len(shapes) != 1:
+            return False
+        shape = shapes[0]
+        if (
+            shape.table_id != plan.table_ref.local_id
+            or shape.row_start != 0
+            or shape.row_end is None
+            or shape.row_end != plan.data_end_row
+            or shape.row_count != shape.row_end + 1
+            or shape.row_count < 2
+            or shape.ragged_rows
+            or not shape.column_count
+        ):
+            return False
+        columns = set(range(shape.column_count))
+        selected = [
+            f.selector.column_index
+            for f in plan.fields
+            if isinstance(f.selector, TabularColumnSelector)
+        ]
+        cells = {
+            (
+                sample.location.row_index,
+                sample.location.column_index,
+            ): sample.raw_value.value.strip()
+            for sample in samples
+            if isinstance(sample.location, TabularCellLocation)
+            and sample.location.table_id == shape.table_id
+            and isinstance(sample.raw_value, StringScalar)
+        }
+        if (
+            len(selected) != len(plan.fields)
+            or len(selected) != len(columns)
+            or set(selected) != columns
+        ):
+            return False
+        if len(cells) != shape.row_count * shape.column_count:
+            return False
+        labels = [cells.get((0, col), "") for col in columns]
+        if len(set(label.casefold() for label in labels)) != len(
+            columns
+        ) or not recognizable_headers(labels):
+            return False
+        for col in columns:
+            label = cells[0, col]
+            if not re.fullmatch(r"[^\W\d][\w .-]*", label):
+                return False
+            values = [cells.get((i, col), "") for i in range(1, shape.row_count)]
+            if not all(values) or any(label.casefold() == v.casefold() for v in values):
+                return False
+            # A rectangular grid alone cannot corroborate a header. Require a
+            # difference between the label and every data value in every column.
+            symbolic_values = all(re.search(r"[^\w .-]|\d", value) for value in values)
+            capitalized_codes = (
+                len(values) >= 2
+                and not label.isupper()
+                and all(v.isupper() for v in values)
+            )
+            identifier = re.fullmatch(r"[^\W\d]+(?:_[^\W\d]+)+", label) and all(
+                " " in v and "_" not in v for v in values
+            )
+            translated_label = (
+                not label.isascii()
+                and all(v.isascii() for v in values)
+                and all(not ch.isascii() for ch in label if ch.isalpha())
+                and len(label.split()) >= 2
+                and len(values) >= 2
+            )
+            if not (
+                symbolic_values
+                or capitalized_codes
+                or identifier
+                or translated_label
+                or (
+                    len(label.split()) == 1 and all(len(v.split()) >= 3 for v in values)
+                )
+            ):
+                return False
+        return True
 
     @staticmethod
     def _shape(plan: ParsePlan) -> str:

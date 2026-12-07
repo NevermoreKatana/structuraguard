@@ -32,9 +32,25 @@ def build_result(
     retained: list[tuple[Source, TopCandidates, set[str]]],
     budget: Budget,
 ) -> DeterministicMappingResult:
-    collisions = Counter(
-        top.ordered()[0].target.ref for _, top, _ in retained if top.heap
-    )
+    contenders = {}
+    for source, top, _ in retained:
+        ordered = top.ordered()
+        if not ordered:
+            continue
+        ambiguous = (
+            len(ordered) > 1
+            and difference(ordered[0].score, ordered[1].score)
+            < options.ambiguity_margin
+        )
+        score = final_score(
+            ordered[0].score,
+            options.ambiguity_penalty if ambiguous else Decimal(0),
+            Decimal(0),
+        )
+        # Отклонённый до collision penalty кандидат не занимает колонку.
+        if score >= options.review_threshold:
+            contenders[source.profile.field] = ordered[0].target.ref
+    collisions = Counter(contenders.values())
     options_hash = canonical_sha256_value(
         {
             "options": options.canonical_json(),
@@ -43,7 +59,7 @@ def build_result(
     )
     producer = ProducerMetadata(
         component_id="mapping.deterministic",
-        component_version="1.0.0",
+        component_version="1.0.1",
         sdk_version="0.3.0",
     )
     bindings = {
@@ -69,7 +85,10 @@ def build_result(
             difference(ordered[0].score, ordered[1].score) if len(ordered) > 1 else None
         )
         ambiguous = gap is not None and gap < options.ambiguity_margin
-        collision = bool(ordered) and collisions[ordered[0].target.ref] > 1
+        collision = (
+            source.profile.field in contenders
+            and collisions[contenders[source.profile.field]] > 1
+        )
         if ambiguous:
             reasons.add("AMBIGUOUS_TARGET")
         if collision:

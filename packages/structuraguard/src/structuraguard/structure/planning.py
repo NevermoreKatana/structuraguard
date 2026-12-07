@@ -16,6 +16,7 @@ from structuraguard.contracts.analysis import (
 )
 from structuraguard.contracts.common import (
     ParsePlanKind,
+    PhysicalObjectKind,
     PhysicalSourceRef,
     ProducerMetadata,
 )
@@ -37,10 +38,11 @@ from structuraguard.contracts.parsing import (
 )
 from structuraguard.contracts.source import ExtractedBlockKind, PhysicalNodeKind
 from structuraguard.contracts.structure import TabularObservation
+from structuraguard.parsers.builtin._application_log import application_records
 from structuraguard.structure._observations import field_name, ratio
 from structuraguard.structure._samples import Block, Line, Node, Row
 from structuraguard.structure.profiling import ProfiledSource
-from structuraguard.structure.text import signatures
+from structuraguard.structure.text import signatures, syslog_records
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,22 +458,40 @@ class Planner:
             return
         records: list[list[Line]] = []
         orphan = False
-        for line in lines:
-            continuation = not line.text.strip() or line.text[:1].isspace()
-            if continuation and records and records[-1][-1].end + 1 == line.start:
-                records[-1].append(line)
-            else:
-                orphan |= continuation
-                records.append([line])
+        texts = [line.text for line in lines]
+        application = application_records(texts)
+        anchors = application if application is not None else syslog_records(texts)
+        complete = {line.reference for line in lines} == {
+            ref
+            for ref in self.snapshot.manifest.source_index.refs
+            if ref.kind is PhysicalObjectKind.LINE
+        } and all(
+            line.start == line.end == index + 1 for index, line in enumerate(lines)
+        )
+        if anchors is not None and complete:
+            records = [[lines[index] for index in record] for record in anchors]
+        else:
+            for line in lines:
+                continuation = not line.text.strip() or line.text[:1].isspace()
+                if continuation and records and records[-1][-1].end + 1 == line.start:
+                    records[-1].append(line)
+                else:
+                    orphan |= continuation
+                    records.append([line])
         clusters: dict[tuple[tuple[str, ...], ...], list[list[Line]]] = {}
         for record in records:
-            shapes = tuple(signatures(line.text)[1] for line in record)
+            shapes = (
+                ()
+                if anchors is not None and complete
+                else tuple(signatures(line.text)[1] for line in record)
+            )
             clusters.setdefault(shapes, []).append(record)
         for signature, group in clusters.items():
             start = group[0][0]
             _, shape, timestamp, level = signatures(start.text)
             if not (
-                timestamp
+                (application is not None and complete)
+                or timestamp
                 or level
                 or any(s in {"integer", "decimal", "key_value"} for s in shape)
             ):
@@ -490,7 +510,9 @@ class Planner:
                 ParsePlanKind.LOG,
                 "log_physical_records_v1",
                 refs,
-                Decimal("0.9") if len(group) > 1 else Decimal("0.7"),
+                Decimal("0.9")
+                if len(group) > 1 or (anchors is not None and complete)
+                else Decimal("0.7"),
                 Decimal(1),
                 blockers=blockers,
                 discriminator=canonical_sha256_value(signature),

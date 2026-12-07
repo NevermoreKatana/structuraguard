@@ -64,6 +64,7 @@ from structuraguard.exceptions import (
 from structuraguard.structure._log_json import (
     JsonValue,
     decode_log_json,
+    decode_log_json_record,
     select_log_json,
 )
 from structuraguard.structure._plan_check import failure, record_steps
@@ -495,7 +496,10 @@ class PlanRuntime:
         budget.entity()
         values: list[SelectedValue] = []
         group_refs = {ref for _, ref, _ in group}
-        json_payloads: dict[int, dict[str, JsonValue]] = {}
+        json_payloads: dict[
+            int,
+            tuple[dict[str, JsonValue], StringScalar, tuple[PhysicalValueOrigin, ...]],
+        ] = {}
         for field in self.plan.fields:
             if field.field_id not in entity.field_ids:
                 continue
@@ -568,10 +572,38 @@ class PlanRuntime:
                     if field.semantic_type == "money":
                         raise failure("money_conversion_policy_required")
                     if offset not in json_payloads:
-                        json_payloads[offset] = decode_log_json(text, self.options)
-                    selected_json = select_log_json(
-                        json_payloads[offset], selector.path
-                    )
+                        try:
+                            payload = decode_log_json(text, self.options)
+                        except ParseExecutionError as error:
+                            if (
+                                error.issue.reason != "log_json_malformed"
+                                or offset != 0
+                                or len(group) < 2
+                                or not isinstance(
+                                    entity.grouping, ExplicitRecordGrouping
+                                )
+                            ):
+                                raise
+                            if any(item.text is None for item, _, _ in group):
+                                raise failure(
+                                    "block_text_missing_or_line_limit"
+                                ) from None
+                            record_text, payload = decode_log_json_record(
+                                tuple(item.text or "" for item, _, _ in group),
+                                self.options,
+                            )
+                            raw = StringScalar(value=record_text)
+                            origins = tuple(
+                                PhysicalValueOrigin(
+                                    source_ref=line_ref,
+                                    raw_value=StringScalar(value=item.text or ""),
+                                    location=item.location,
+                                )
+                                for item, line_ref, _ in group
+                            )
+                        json_payloads[offset] = payload, raw, origins
+                    payload, raw, origins = json_payloads[offset]
+                    selected_json = select_log_json(payload, selector.path)
                 except ParseExecutionError as error:
                     raise ParseExecutionError(
                         error.issue.model_copy(

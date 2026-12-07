@@ -16,7 +16,7 @@ from structuraguard.contracts.loading import (
     PostgreSQLLoadPolicy,
 )
 from structuraguard.domain.constraint_semantics import unique_keys
-from structuraguard.domain.constraint_values import database_scalar
+from structuraguard.domain.constraint_values import database_scalar, database_value
 from structuraguard.loading.projection import Prepared, failure
 
 from ._constraint_queries import _relation
@@ -127,7 +127,7 @@ def statements(
         for cell in row.values:
             column = columns[cell.field_id]
             scalar = database_scalar(column, cell.value)
-            value: object = scalar.value
+            value: object = database_value(column, scalar)
             if (
                 column.inspection is not None
                 and column.inspection.data_type.canonical_type == "uuid"

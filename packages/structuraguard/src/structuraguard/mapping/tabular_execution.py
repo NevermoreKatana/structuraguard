@@ -21,6 +21,7 @@ from structuraguard.contracts.normalization import NormalizationPolicy
 from structuraguard.contracts.tabular_import import (
     TabularImportAssignment,
     TabularImportLineage,
+    TabularImportOmission,
     TabularImportOmissionLineage,
     TabularImportPlan,
     TabularImportPreview,
@@ -165,10 +166,29 @@ def bind_tabular_import_plan(
         suggestion = TabularImportSuggestion.model_validate(suggestion.model_dump())
     except ValidationError:
         raise _failure("TABULAR_IMPORT_INPUT_INVALID") from None
-    if suggestion.decision != "map" or suggestion.reason in {
-        "ambiguous",
-        "unsupported",
-    }:
+    if suggestion.decision == "unsupported" or suggestion.reason == "unsupported":
+        raise _failure("TABULAR_IMPORT_NEEDS_REVIEW")
+    if not suggestion.assignments:
+        if suggestion.decision == "ambiguous" and not suggestion.omissions:
+            raise _failure("TABULAR_IMPORT_NEEDS_REVIEW")
+        table, _ = _catalog(catalog, scope)
+        _source_coverage(
+            source,
+            set(),
+            suggestion.omissions,
+            suggestion.confidence,
+            _threshold(min_confidence),
+        )
+        _required_targets(table, set())
+        # Полное явное исключение всех полей не разрешает default-only INSERT.
+        raise _failure(
+            "TABULAR_IMPORT_NEEDS_REVIEW",
+            actual={
+                "reason": "no_semantic_target",
+                "omitted_source_count": len(suggestion.omissions),
+            },
+        )
+    if suggestion.decision != "map" or suggestion.reason == "ambiguous":
         raise _failure("TABULAR_IMPORT_NEEDS_REVIEW")
     aliases = {
         f"c{i}": ref for i, ref in enumerate(tabular_import_targets(catalog, scope))
@@ -184,8 +204,6 @@ def bind_tabular_import_plan(
                 target=target,
             )
         )
-    if not assignments:
-        raise _failure("TABULAR_IMPORT_SOURCE_COVERAGE")
     plan = TabularImportPlan(
         input_fingerprint=source.fingerprint,
         database_fingerprint=catalog.database_fingerprint,
@@ -200,6 +218,53 @@ def bind_tabular_import_plan(
         source.labels, source.rows, catalog, scope, plan, min_confidence=min_confidence
     )
     return plan
+
+
+def _source_coverage(
+    source: TabularImportSource,
+    assigned: set[str],
+    omissions: tuple[TabularImportOmission, ...],
+    confidence: Decimal,
+    threshold: Decimal,
+) -> None:
+    """Проверить явное решение для каждого источника, включая план без назначений."""
+    source_ids = {f"s{i}" for i in range(len(source.labels))}
+    if confidence < threshold:
+        raise _failure(
+            "TABULAR_IMPORT_CONFIDENCE_LOW",
+            actual_confidence=confidence,
+            min_confidence=threshold,
+        )
+    omitted: set[str] = set()
+    for omission in omissions:
+        if omission.source_id not in source_ids:
+            raise _failure(
+                "TABULAR_IMPORT_SOURCE_UNKNOWN", source_id=omission.source_id
+            )
+        if omission.source_id in omitted or omission.source_id in assigned:
+            raise _failure(
+                "TABULAR_IMPORT_OMISSION_CONFLICT", source_id=omission.source_id
+            )
+        if omission.confidence < threshold:
+            raise _failure(
+                "TABULAR_IMPORT_CONFIDENCE_LOW",
+                source_id=omission.source_id,
+                actual_confidence=omission.confidence,
+                min_confidence=threshold,
+                actual={"operation": "omit"},
+            )
+        omitted.add(omission.source_id)
+    if assigned | omitted != source_ids:
+        missing = min(source_ids - assigned - omitted)
+        raise _failure("TABULAR_IMPORT_SOURCE_COVERAGE", source_id=missing)
+
+
+def _required_targets(table: TableCatalog, targets: set[CatalogColumnRef]) -> None:
+    """Обязательная колонка требует источника независимо от решения модели."""
+    for column in table.columns:
+        target = CatalogColumnRef(table_id=table.table_id, column_id=column.column_id)
+        if required(column) and target not in targets:
+            raise _failure("TABULAR_IMPORT_REQUIRED_TARGET_MISSING", target=target)
 
 
 def _assignments(
@@ -245,38 +310,8 @@ def _assignments(
         targets.add(item.target)
         target_names.add(columns[item.target].name)
         grouped[item.source_id].append(item)
-    if plan.confidence < threshold:
-        raise _failure(
-            "TABULAR_IMPORT_CONFIDENCE_LOW",
-            actual_confidence=plan.confidence,
-            min_confidence=threshold,
-        )
-    omitted: set[str] = set()
-    for omission in plan.omissions:
-        if omission.source_id not in source_ids:
-            raise _failure(
-                "TABULAR_IMPORT_SOURCE_UNKNOWN", source_id=omission.source_id
-            )
-        if omission.source_id in omitted or omission.source_id in grouped:
-            raise _failure(
-                "TABULAR_IMPORT_OMISSION_CONFLICT", source_id=omission.source_id
-            )
-        if omission.confidence < threshold:
-            raise _failure(
-                "TABULAR_IMPORT_CONFIDENCE_LOW",
-                source_id=omission.source_id,
-                actual_confidence=omission.confidence,
-                min_confidence=threshold,
-                actual={"operation": "omit"},
-            )
-        omitted.add(omission.source_id)
-    if set(grouped) | omitted != source_ids:
-        missing = min(source_ids - grouped.keys() - omitted)
-        raise _failure("TABULAR_IMPORT_SOURCE_COVERAGE", source_id=missing)
-    for column in table.columns:
-        target = CatalogColumnRef(table_id=table.table_id, column_id=column.column_id)
-        if required(column) and target not in targets:
-            raise _failure("TABULAR_IMPORT_REQUIRED_TARGET_MISSING", target=target)
+    _source_coverage(source, set(grouped), plan.omissions, plan.confidence, threshold)
+    _required_targets(table, targets)
     for source_id, items in grouped.items():
         first = items[0]
         if first.operation == "copy":
@@ -381,7 +416,7 @@ def _target_value_codes(
     if value is None or column.inspection is None:
         return ()
     kind = base_type(column.inspection.data_type).canonical_type
-    if kind not in {"integer", "uuid", "date", "json"}:
+    if kind not in {"integer", "uuid", "date", "json", "datetime"}:
         return ()
     scalar: NormalizedScalar = StringScalar(value=value)
     if kind == "integer":

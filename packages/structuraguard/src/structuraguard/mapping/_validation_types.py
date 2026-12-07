@@ -11,6 +11,7 @@ from ._compatibility import (
     json_scalar_compatible,
     null_text_compatible,
     serialized_scalar_compatible,
+    serialized_timestamp_compatible,
     type_compatibility,
 )
 from ._validation_report import Issues
@@ -88,6 +89,8 @@ def check_type(
             and _requires_rounding(profile, data_type.scale, issues)
         ):
             issues.add("MAPPING_TRANSFORMATION_REQUIRED", location)
+        if serialized_timestamp_compatible(profile, column, dialect):
+            return
         kinds = {k.name for k in profile.observed_kinds if k.count and k.name != "null"}
         native_json = json_scalar_compatible(profile, column, dialect)
         if any(

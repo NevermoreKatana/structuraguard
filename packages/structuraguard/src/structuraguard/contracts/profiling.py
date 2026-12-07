@@ -33,6 +33,8 @@ TypeKind = Literal[
     "identifier",
 ]
 PatternCode = Literal[
+    "iso_timestamp_aware",
+    "iso_timestamp_local",
     "email",
     "phone",
     "uuid",
