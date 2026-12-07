@@ -512,6 +512,7 @@ _CONTRACT_EXPORTS = frozenset(
         "LoadPolicy",
         "LoadReport",
         "LogParsePlan",
+        "LogJsonSelector",
         "LogLineGrouping",
         "LogShapeObservation",
         "LogTokenSelector",
