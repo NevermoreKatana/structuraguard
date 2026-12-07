@@ -10,6 +10,7 @@ from structuraguard.contracts.deterministic_mapping import (
     DeterministicMappingOptions,
     DeterministicMappingResult,
     MappingScope,
+    RejectedCandidate,
 )
 from structuraguard.contracts.normalized import SemanticFieldRef
 from structuraguard.contracts.profiling import NormalizedDataProfile
@@ -27,7 +28,7 @@ from ._ranking import (
     base_evidence,
     score_signals,
 )
-from ._results import build_result
+from ._results import RetainedField, build_result
 from ._scores import difference
 
 
@@ -277,16 +278,33 @@ class DeterministicMapper:
         context = MappingContext(
             profile.fields, profile.relationships, graph, anchors, allowed, budget
         )
-        retained: list[tuple[Source, TopCandidates, set[str]]] = []
+        retained: list[RetainedField] = []
         for source in sources:
             top = TopCandidates(max(2, options.top_k))
             reasons: set[str] = set()
+            rejected: list[RejectedCandidate] = []
+            rejection_count = 0
             for target in targets:
                 budget.work(len(source.names) * (1 + len(target.aliases)))
                 evidence = base_evidence(source, target, catalog.dialect)
                 if evidence.compatibility.status == "incompatible":
+                    rejection_count += 1
                     reasons.add("TYPE_INCOMPATIBLE")
                     reasons.update(evidence.compatibility.blockers)
+                    if len(rejected) < 10:
+                        item = RejectedCandidate(
+                            target=target.ref,
+                            reasons=tuple(
+                                sorted(
+                                    {
+                                        "TYPE_INCOMPATIBLE",
+                                        *evidence.compatibility.blockers,
+                                    }
+                                )
+                            ),
+                        )
+                        budget.retain(bounded_size(item, options.max_state_bytes))
+                        rejected.append(item)
                 else:
                     contextual = context.score(source, target)
                     if any(
@@ -352,7 +370,7 @@ class DeterministicMapper:
                 if operations % 128 == 0:
                     await asyncio.sleep(0)
             budget.retain(len(top.heap) * 8192)
-            retained.append((source, top, reasons))
+            retained.append((source, top, reasons, tuple(rejected), rejection_count))
         result = build_result(
             profile, catalog, scope, semantic, options, retained, budget
         )

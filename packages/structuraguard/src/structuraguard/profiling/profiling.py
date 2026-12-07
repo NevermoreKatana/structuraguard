@@ -309,7 +309,7 @@ class NormalizedDataProfiler:
             producer=ProducerMetadata(
                 component_id="normalized_profiler",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             source=manifest.source,
             extraction_fingerprint=manifest.extraction_fingerprint,
@@ -387,7 +387,8 @@ class NormalizedDataProfiler:
         request: PIIClassificationRequest,
         pii: PIIClassificationResult,
     ) -> NormalizedFieldProfile:
-        inference = stats.inference()
+        # _field вызывается только после проверки terminal manifest всего потока.
+        inference = stats.inference(complete=True)
         distinct = stats.distinct.count(stats.non_null)
         raw = (
             self.options.examples == ExamplePolicy.LOCAL_RAW

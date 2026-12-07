@@ -48,7 +48,8 @@ async def test_csv_header_is_bound_to_profile_without_stripping_ids(
         names = {f.field.field_name: f.source_names for f in profile.fields}
         assert names[plan.fields[0].semantic_name] == ("email",)
         assert names[plan.fields[1].semantic_name] == (header,)
-        assert plan.fields[1].semantic_name != header
+        assert plan.fields[1].field_id == "column_1"
+        assert plan.fields[1].semantic_name == header.replace("-", "_")
         assert profile.parse_plan_fingerprint == plan.fingerprint
         assert profile.normalized_manifest_fingerprint == before
         assert normalized.manifest.normalized_fingerprint == before

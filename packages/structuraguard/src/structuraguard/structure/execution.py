@@ -64,7 +64,7 @@ class _Output:
         self.producer = ProducerMetadata(
             component_id="parse_plan_executor",
             component_version="1.0.0",
-            sdk_version="0.3.0",
+            sdk_version="0.4.0",
         )
         self.schema_version = (
             "1.2.0"
@@ -98,9 +98,12 @@ class _Output:
                             value.field.selector
                         ),
                     ),
-                    transformations=()
-                    if value.operation is SelectionOperation.COPY
-                    else (value.operation.value,),
+                    transformations=(
+                        ()
+                        if value.operation is SelectionOperation.COPY
+                        else (value.operation.value,)
+                    )
+                    + value.conversions,
                 )
                 for field_index, value in enumerate(entity.values)
             )

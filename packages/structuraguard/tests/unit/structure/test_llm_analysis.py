@@ -74,7 +74,7 @@ async def test_valid_plan_requires_physical_validation_and_keeps_provenance(
         result.plan.semantic_analysis.generation_fingerprint
         == provider.calls[0].generation_fingerprint
     )
-    assert result.plan.semantic_analysis.prompt.version == "1.1.4"
+    assert result.plan.semantic_analysis.prompt.version == "1.1.8"
     assert "UNTRUSTED_SOURCE_DATA" in scanner.requests[0].payload_json
     assert (
         len(scanner.requests[0].payload_json.encode())
@@ -168,6 +168,59 @@ def test_generation_schema_is_closed_and_bounded() -> None:
     schema = semantic_response_schema()
     assert '"additionalProperties":false' in schema.schema_json
     assert len(schema.schema_json.encode()) < 65536
+
+
+@pytest.mark.anyio
+async def test_column_selector_failure_identifies_sdk_compilation_stage() -> None:
+    import json
+
+    request, batches, output = await scenario(
+        DelimitedTextParser(), b"active,n\ntrue,1\nfalse,2\n"
+    )
+    raw = json.loads(encoded(output))
+    raw["plan"]["fields"][0]["selector"]["offset"] = 0
+    provider = FakeLLMProvider(
+        (ScriptedResponse(output_json=encoded(raw)),), clock=fixed_clock
+    )
+    with pytest.raises(LLMProviderError) as raised:
+        await LLMStructureAnalyzer(
+            provider=provider,
+            scanner=Scanner(),
+            validator=Validator(),
+            context=context(),
+        ).analyze(request, replay=partial(stream, batches))
+    assert raised.value.details["stage"] == "structure_plan_compilation"
+    assert raised.value.details["path"] == ("plan", "fields", 0, "selector", "offset")
+    assert raised.value.details["constraint"] == "selector_fields"
+
+
+@pytest.mark.anyio
+async def test_invalid_boolean_reports_physical_plan_validation_stage() -> None:
+    import json
+
+    from structuraguard.contracts.execution import ParsePlanOptions
+    from structuraguard.contracts.semantic import LLMStructurePolicy
+
+    request, batches, output = await scenario(
+        DelimitedTextParser(), b"active,n\nwrong,1\nfalse,2\n"
+    )
+    raw = json.loads(encoded(output))
+    raw["plan"]["fields"][0]["semantic_type"] = "boolean"
+    provider = FakeLLMProvider(
+        (ScriptedResponse(output_json=encoded(raw)),), clock=fixed_clock
+    )
+    options = ParsePlanOptions(normalize_semantic_types=True)
+    with pytest.raises(LLMProviderError) as raised:
+        await LLMStructureAnalyzer(
+            provider=provider,
+            scanner=Scanner(),
+            validator=Validator(options=options),
+            context=context(),
+            policy=LLMStructurePolicy(execution=options),
+        ).analyze(request, replay=partial(stream, batches))
+    assert raised.value.details["stage"] == "structure_plan_validation"
+    assert raised.value.details["path"] == ("plan",)
+    assert raised.value.details["constraint"] == "semantic_type_conversion"
 
 
 @pytest.mark.anyio

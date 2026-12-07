@@ -22,6 +22,57 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.mark.parametrize(
+    ("values", "kind"),
+    [
+        (("true", "false"), "boolean"),
+        (("42", "43"), "integer"),
+        (("1.25", "2.75"), "decimal"),
+        (("2026-09-01", "2026-09-02"), "date"),
+    ],
+)
+async def test_full_scan_verifies_basic_types_below_statistical_threshold(
+    values: tuple[str, str], kind: str
+) -> None:
+    result = await NormalizedDataProfiler().profile(
+        normalized_stream([{"x": StringScalar(value=v)} for v in values], batch_size=1)
+    )
+    assert result.fields[0].inference.inferred_type == kind
+    assert result.fields[0].inference.basis == "full_scan"
+
+
+async def test_small_sample_is_not_promoted_to_full_scan_evidence() -> None:
+    from structuraguard.contracts.normalized import SemanticFieldRef
+    from structuraguard.profiling._statistics import FieldStats
+    from structuraguard.profiling._stream import Ledger
+
+    options = NormalizedProfilingOptions()
+    stats = FieldStats(
+        SemanticFieldRef(entity_type="row", field_name="x"),
+        "unresolved",
+        options,
+        Ledger(options.max_state_bytes),
+    )
+    async for batch in normalized_stream(
+        [{"x": StringScalar(value=v)} for v in ("true", "false")]
+    ):
+        for record in batch.records:
+            stats.add(record.entities[0].values[0])
+    assert stats.inference().status == "insufficient_evidence"
+    assert stats.inference().basis == "statistical"
+
+
+async def test_majority_support_is_not_full_value_verification() -> None:
+    result = await NormalizedDataProfiler().profile(
+        normalized_stream(
+            [{"x": StringScalar(value="true")}] * 19
+            + [{"x": StringScalar(value="bad")}]
+        )
+    )
+    assert result.fields[0].inference.inferred_type == "boolean"
+    assert result.fields[0].inference.basis == "statistical"
+
+
+@pytest.mark.parametrize(
     ("text", "pattern"),
     [
         ("person@example.org", "email"),

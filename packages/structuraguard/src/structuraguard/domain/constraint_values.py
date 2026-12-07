@@ -16,6 +16,10 @@ from structuraguard.contracts.common import (
     StringScalar,
 )
 from structuraguard.contracts.database import ColumnCatalog, DatabaseType
+from structuraguard.domain.serialized_timestamps import (
+    timestamp_scalar,
+    timestamp_value,
+)
 
 JSON_SCALAR_KINDS = frozenset({"string", "integer", "number", "boolean", "null"})
 
@@ -31,11 +35,11 @@ def json_scalar_target(data_type: DatabaseType, dialect: str) -> bool:
 
 
 def database_scalar(column: ColumnCatalog, value: NormalizedScalar) -> NormalizedScalar:
-    """Связать каноническую ISO DATE с типом БД без изменения значения.
+    """Связать строгую сериализацию DATE/timestamp с известным SQL type.
 
-    JSON не имеет типа date. Принимается только точное YYYY-MM-DD, без
-    locale guessing, обрезания времени или исправления несуществующих дат.
-    Тот же scalar нужен ключам, read-only lookup и writer.
+    JSON не имеет native temporal types. Для DATE принимается точное YYYY-MM-DD,
+    для timestamp — целая запись с секундами без угадывания timezone и округления.
+    Тот же canonical scalar используют ключи, read-only lookup и writer.
     """
     if column.inspection is None or not isinstance(value, StringScalar):
         return value
@@ -43,12 +47,22 @@ def database_scalar(column: ColumnCatalog, value: NormalizedScalar) -> Normalize
     while data_type.type_kind == "domain" and data_type.base_type is not None:
         data_type = data_type.base_type
     if data_type.canonical_type != "date" or len(value.value) != 10:
-        return value
+        return timestamp_scalar(column, value)
     try:
         parsed = date.fromisoformat(value.value)
     except ValueError:
         return value
     return DateScalar(value=parsed) if parsed.isoformat() == value.value else value
+
+
+def database_value(column: ColumnCatalog, value: NormalizedScalar) -> object:
+    """Передавать SQL тот же temporal value, который сравнивают keys/validator."""
+    scalar = database_scalar(column, value)
+    if column.inspection is not None and isinstance(scalar, StringScalar):
+        timestamp = timestamp_value(scalar.value, column.inspection.data_type)
+        if timestamp is not None:
+            return timestamp
+    return scalar.value
 
 
 def field_codes(
@@ -97,7 +111,12 @@ def field_codes(
         "text": isinstance(value, StringScalar),
         "boolean": isinstance(value, BooleanScalar),
         "date": isinstance(value, DateScalar),
-        "datetime": isinstance(value, DateTimeScalar),
+        "datetime": isinstance(value, DateTimeScalar)
+        or (
+            dialect == "postgresql"
+            and isinstance(value, StringScalar)
+            and timestamp_value(value.value, info.data_type) is not None
+        ),
         "uuid": isinstance(value, StringScalar),
     }
     if expected not in matches:
@@ -154,6 +173,7 @@ def field_codes(
     if (
         isinstance(value, NumberScalar)
         and expected == "float"
+        and dialect == "postgresql"
         and dt.native_type.casefold() in ("real", "float4")
         and abs(value.value) > float.fromhex("0x1.fffffep+127")
     ):

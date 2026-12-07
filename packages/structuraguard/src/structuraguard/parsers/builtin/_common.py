@@ -40,7 +40,7 @@ from structuraguard.parsers._hashing import batch_fingerprint, manifest_fingerpr
 from structuraguard.ports.source import ParseContext, ProbeContext, SourceReader
 
 _SCHEMA_VERSION: Final = "1.1.0"
-_SDK_VERSION: Final = "0.3.0"
+_SDK_VERSION: Final = "0.4.0"
 _PLACEHOLDER_FINGERPRINT: Final = "sha256:" + "0" * 64
 _MAX_LINE_CHARS: Final = 16 * 1024 * 1024
 _MAX_LINES: Final = 10_000_000

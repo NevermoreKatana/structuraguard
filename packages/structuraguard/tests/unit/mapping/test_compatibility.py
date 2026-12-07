@@ -134,6 +134,39 @@ async def test_fractional_native_number_cannot_target_integer() -> None:
     )
 
 
+async def test_two_verified_boolean_strings_offer_conversion_without_llm() -> None:
+    data = await NormalizedDataProfiler().profile(
+        normalized_stream(
+            [{"active": StringScalar(value=v)} for v in ("true", "false")]
+        )
+    )
+    field = data.fields[0]
+    assert field.inference.status == "resolved"
+    assert field.inference.inferred_type == "boolean"
+    assert field.inference.basis == "full_scan"
+    result = type_compatibility(field, column("active", "boolean"))
+    assert result.status == "conditional"
+    assert result.blockers == ("TRANSFORMATION_REQUIRED",)
+
+
+@pytest.mark.parametrize("text", ["79991234567", "1,234", "2026-01-01T12:30"])
+async def test_ambiguous_string_can_be_copied_to_text(text: str) -> None:
+    field = (await profile({"value": StringScalar(value=text)})).fields[0]
+    assert field.inference.status == "ambiguous"
+    result = type_compatibility(field, column("value", "text"))
+    assert result.status == "compatible"
+    assert not result.blockers
+
+
+async def test_unverified_boolean_values_do_not_offer_conversion() -> None:
+    data = await NormalizedDataProfiler().profile(
+        normalized_stream([{"active": StringScalar(value=v)} for v in ("true", "oops")])
+    )
+    result = type_compatibility(data.fields[0], column("active", "boolean"))
+    assert result.status == "unknown"
+    assert "TYPE_EVIDENCE_INCOMPLETE" in result.blockers
+
+
 async def test_partial_semantic_pattern_never_looks_fully_valid() -> None:
     data = await NormalizedDataProfiler().profile(
         normalized_stream(

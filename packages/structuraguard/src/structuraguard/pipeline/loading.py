@@ -10,7 +10,7 @@ from structuraguard.contracts.common import (
 )
 from structuraguard.contracts.common import PipelineStatus as S
 from structuraguard.contracts.database import StagingContext
-from structuraguard.contracts.loading import DryRunRequest, LoadRequest
+from structuraguard.contracts.loading import LoadRequest
 from structuraguard.contracts.mapping import ValidatedMappingPlan
 from structuraguard.contracts.reports import LoadReport
 from structuraguard.contracts.security import Resource
@@ -18,6 +18,7 @@ from structuraguard.contracts.staging import StagingRunSpec, StagingRunStatus
 
 from .session import producer
 from .source import NormalizedData, classify_source
+from .validation import load_snapshot
 
 
 def report(data: NormalizedData, checked: ValidatedMappingPlan) -> LoadReport:
@@ -85,7 +86,7 @@ async def load(
     run = data.source._run
     binding = run.database
     assert binding is not None
-    request = DryRunRequest(batches=data.batches, mapping=checked.plan)
+    request = load_snapshot(data, checked)
     context: StagingContext | None = None
 
     async def stage() -> LoadRequest | None:

@@ -5,6 +5,9 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 
+from structuraguard.domain.column_labels import (
+    bounded_edit_distance as _bounded_edit_distance,
+)
 from structuraguard.exceptions import MappingError
 
 from ._scores import product, ratio
@@ -151,30 +154,6 @@ def token_dice(left: tuple[str, ...], right: tuple[str, ...]) -> Decimal:
         return sum(1 if t in GENERIC else 4 for t in items)
 
     return ratio(2 * weight(a & b), weight(a) + weight(b))
-
-
-def _bounded_edit_distance(left: str, right: str, limit: int) -> int:
-    """Вставки, удаления, замены и соседние перестановки: O(length × limit)."""
-    overflow = limit + 1
-    if abs(len(left) - len(right)) > limit:
-        return overflow
-    previous = {j: j for j in range(min(len(right), limit) + 1)}
-    before_previous: dict[int, int] = {}
-    for i, char in enumerate(left, 1):
-        current = {0: i} if i <= limit else {}
-        for j in range(max(1, i - limit), min(len(right), i + limit) + 1):
-            value = min(
-                previous.get(j, overflow) + 1,
-                current.get(j - 1, overflow) + 1,
-                previous.get(j - 1, overflow) + (char != right[j - 1]),
-            )
-            if i > 1 and j > 1 and char == right[j - 2] and left[i - 2] == right[j - 1]:
-                value = min(value, before_previous.get(j - 2, overflow) + 1)
-            current[j] = min(value, overflow)
-        if min(current.values(), default=overflow) > limit:
-            return overflow
-        before_previous, previous = previous, current
-    return previous.get(len(right), overflow)
 
 
 def _edit_similarity(left: Name, right: Name) -> Decimal:

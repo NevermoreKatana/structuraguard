@@ -18,6 +18,14 @@ from structuraguard.parsers.builtin import LogParser
 from structuraguard.structure import DeterministicStructureAnalyzer
 from structuraguard.structure.semantic_samples import prepare_samples
 
+ENVELOPE_TIMESTAMP = {
+    "semantic_name": "syslog_timestamp",
+    "selector": "log_piece",
+    "index": 0,
+    "offset": 0,
+    "delimiter": "whitespace",
+}
+
 
 async def request_for(
     *payloads: str,
@@ -64,6 +72,7 @@ async def test_shapes_deduplicate_literal_scalar_paths_without_copying_values() 
             "refs": line_refs,
             "selector": "log_json",
             "offset": 0,
+            "envelope_timestamp": ENVELOPE_TIMESTAMP,
             "scalar_paths": [
                 ["arbitrary/поле"],
                 ["context", "empty"],
@@ -75,7 +84,7 @@ async def test_shapes_deduplicate_literal_scalar_paths_without_copying_values() 
     ]
     descriptor = canonical_json_value(catalog.payload["log_json_shapes"])
     assert "private-value" not in descriptor
-    assert "timestamp" not in descriptor
+    assert "2026-01-01" not in descriptor
     assert len(descriptor.encode()) < 400
 
 
@@ -90,12 +99,14 @@ async def test_shapes_keep_distinct_scope_and_exclude_unsampled_line_keys() -> N
             "refs": ["r0"],
             "selector": "log_json",
             "offset": 0,
+            "envelope_timestamp": ENVELOPE_TIMESTAMP,
             "scalar_paths": [["first"]],
         },
         {
             "refs": ["r1"],
             "selector": "log_json",
             "offset": 0,
+            "envelope_timestamp": ENVELOPE_TIMESTAMP,
             "scalar_paths": [["second"]],
         },
     ]
@@ -113,6 +124,7 @@ async def test_shapes_keep_distinct_scope_and_exclude_unsampled_line_keys() -> N
             "refs": ["r0"],
             "selector": "log_json",
             "offset": 0,
+            "envelope_timestamp": ENVELOPE_TIMESTAMP,
             "scalar_paths": [["first"]],
         }
     ]
@@ -198,6 +210,7 @@ async def test_unsampled_plain_line_is_not_declared_a_raw_event() -> None:
             "refs": ["r0"],
             "selector": "log_json",
             "offset": 0,
+            "envelope_timestamp": ENVELOPE_TIMESTAMP,
             "scalar_paths": [["message"]],
         }
     ]

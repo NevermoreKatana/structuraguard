@@ -23,14 +23,37 @@ from .common import (
 from .constraint_validation import CheckRuleBinding, ConstraintReadPolicy
 from .database import CatalogColumnRef, StagingContext
 from .database_policy import PostgreSQLAuditPolicy
+from .execution import ParsePlanOptions
 from .mapping import MappingPlan
 from .mapping_validation import MappingValidationPolicy
 from .normalized import NormalizedBatch
+from .parsing import ParseExecutionContext, ValidatedParsePlan
+from .source import ExtractedBatch
 
 
 class _Sensitive(FrozenContract):
     def __repr_args__(self) -> Iterable[tuple[str | None, object]]:
         return ()
+
+
+class ParseReplayEvidence(_Sensitive):
+    """Недоверенные физические данные и план для независимого replay в loader.
+
+    DTO не заменяет проверку и не содержит DB handles или внешнего approval.
+
+    Args:
+        source_batches: Полный физический snapshot с EOF manifest.
+        plan: Валидированный план того же источника.
+        context: Исходный execution context с bound fingerprints.
+        options: Та же policy execution, включая semantic conversions.
+
+    Полный JSON содержит исходные значения; repr скрыт, сериализацию не логировать.
+    """
+
+    source_batches: tuple[ExtractedBatch, ...] = Field(min_length=1, max_length=1001)
+    plan: ValidatedParsePlan
+    context: ParseExecutionContext
+    options: ParsePlanOptions = ParsePlanOptions()
 
 
 class DryRunRequest(_Sensitive):
@@ -39,6 +62,8 @@ class DryRunRequest(_Sensitive):
     Args:
         batches: Tuple NormalizedBatch с полным EOF manifest, в исходном порядке.
         mapping: MappingPlan, связанный с теми же source/catalog fingerprints.
+        parse_evidence: Physical replay для преобразований и span selectors.
+            Без evidence допускаются только copy values без transformations.
 
     Создание DTO проверяет структуру через Pydantic, без I/O. Lineage, бюджеты
     и актуальная схема проверяются planner/loader повторно. Полный JSON содержит
@@ -47,6 +72,9 @@ class DryRunRequest(_Sensitive):
 
     batches: tuple[NormalizedBatch, ...] = Field(min_length=1, max_length=1001)
     mapping: MappingPlan
+    parse_evidence: ParseReplayEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DryRunPolicy(_Sensitive):

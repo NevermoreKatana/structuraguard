@@ -56,7 +56,10 @@ async def test_wrong_type_cannot_win_by_exact_name() -> None:
         field.candidates[0].normalized_fingerprint
         == data.normalized_manifest_fingerprint
     )
-    assert "TYPE_INCOMPATIBLE" in field.reasons
+    assert "TYPE_INCOMPATIBLE" not in field.reasons
+    assert field.rejection_count == 1
+    assert field.rejected_candidates[0].target.table_id == "public.wrong"
+    assert "TYPE_INCOMPATIBLE" in field.rejected_candidates[0].reasons
 
 
 async def test_top_one_preserves_ambiguity_and_stable_tie() -> None:

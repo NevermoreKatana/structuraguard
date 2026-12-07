@@ -179,7 +179,7 @@ async def test_log_contract_preserves_events_captures_and_exact_spans() -> None:
         (b"2026-09-02 10:45:01 INFO only one line\n", "single.log"),
         (b"arbitrary first row\narbitrary second row\n", "unknown.log"),
         (b'{"level":"INFO"}\n{"level":"ERROR"}\n', "events.log"),
-        (SYSLOG_JSON.splitlines(keepends=True)[0], "single-syslog.log"),
+        (SYSLOG_JSON.splitlines(keepends=True)[0], "single-syslog.csv"),
         (b"```log\n" + SYSLOG_JSON + b"```\n", "syslog-example.md"),
     ),
 )
@@ -197,6 +197,21 @@ async def test_log_probe_uses_text_fallback_without_claiming_structure(
     else:
         assert not result.supported
         assert result.format_id is None
+
+
+@pytest.mark.anyio
+async def test_complete_single_syslog_event_has_structural_evidence() -> None:
+    content = SYSLOG_JSON.splitlines(keepends=True)[0]
+    source = source_for(content, display_name="single-syslog.log")
+    probe, _ = contexts_for(source, content)
+    result = await LogParser().probe(source, probe)
+    assert result.supported and result.format_id == "log"
+    assert "PARSER_EXTENSION_FALLBACK" not in result.warnings
+    assert any(
+        signal.kind is ProbeSignalKind.INTERNAL_STRUCTURE
+        and signal.outcome is ProbeSignalOutcome.MATCH
+        for signal in result.signals
+    )
 
 
 @pytest.mark.anyio

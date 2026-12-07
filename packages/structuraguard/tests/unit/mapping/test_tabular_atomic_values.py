@@ -15,7 +15,7 @@ from structuraguard.contracts.tabular_import import (
     TabularLiteralSplitChoice,
 )
 from structuraguard.mapping._tabular_values import atomic_value_kind
-from structuraguard.mapping.tabular import _samples, _value_hint
+from structuraguard.mapping.tabular import _copy_type_hints, _samples, _value_hint
 from structuraguard.mapping.tabular_execution import (
     TabularImportError,
     bind_tabular_import_plan,
@@ -222,8 +222,6 @@ def test_typed_target_guard_checks_later_rows_before_publishing() -> None:
 def test_copy_type_evidence_excludes_only_proven_incompatible_targets(
     value: str | None, allowed: list[str]
 ) -> None:
-    from structuraguard.mapping.tabular import _copy_type_targets
-
     columns = (
         column("count", "integer"),
         column("identifier", "uuid"),
@@ -233,44 +231,47 @@ def test_copy_type_evidence_excludes_only_proven_incompatible_targets(
         column("unverified").model_copy(update={"inspection": None}),
     )
     source = TabularImportSource(labels=("value",), rows=({"value": value},))
-    assert (
-        _copy_type_targets(
-            "value",
-            source,
-            _samples(source, TabularImportOptions()),
-            columns,
-            "postgresql",
-        )
-        == allowed
+    hints = _copy_type_hints(
+        "value", source, _samples(source, TabularImportOptions()), columns, "postgresql"
     )
+    unassessed = allowed if value is None else ["c4", "c5"]
+    assert hints["copy_type_compatible_target_ids"] == [
+        c for c in allowed if c not in unassessed
+    ]
+    assert hints["copy_type_unassessed_target_ids"] == unassessed
+    assert hints["copy_type_evidence"] == {
+        "status": "missing" if value is None else "complete",
+        "complete_non_null_samples": int(value is not None),
+        "truncated_samples": 0,
+    }
 
 
 def test_copy_type_evidence_does_not_test_truncated_original_values() -> None:
-    from structuraguard.mapping.tabular import _copy_type_targets
-
     source = TabularImportSource(labels=("value",), rows=({"value": "123-invalid"},))
     samples = _samples(source, TabularImportOptions(max_sample_chars=3))
     columns = (column("count", "integer"), column("calendar", "date"))
-    assert _copy_type_targets("value", source, samples, columns, "postgresql") == [
-        "c0",
-        "c1",
-    ]
+    hints = _copy_type_hints("value", source, samples, columns, "postgresql")
+    assert hints["copy_type_compatible_target_ids"] == []
+    assert hints["copy_type_unassessed_target_ids"] == ["c0", "c1"]
+    assert hints["copy_type_evidence"] == {
+        "status": "incomplete",
+        "complete_non_null_samples": 0,
+        "truncated_samples": 1,
+    }
 
 
 def test_one_full_incompatible_sample_is_sufficient_copy_type_evidence() -> None:
-    from structuraguard.mapping.tabular import _copy_type_targets
-
     source = TabularImportSource(
         labels=("value",), rows=({"value": "123"}, {"value": "worker"})
     )
     assert (
-        _copy_type_targets(
+        _copy_type_hints(
             "value",
             source,
             _samples(source, TabularImportOptions()),
             (column("count", "integer"),),
             "postgresql",
-        )
+        )["copy_type_compatible_target_ids"]
         == []
     )
 

@@ -31,6 +31,7 @@ from ._boundary import (
     checked_generation,
     checked_request,
     enforce_security_route,
+    sanitized_provider_error,
 )
 
 
@@ -327,11 +328,7 @@ class PolicyAwareLLMRouter:
                     raise
                 except LLMProviderError as error:
                     # Чужой adapter не может протащить raw details/exception chain.
-                    try:
-                        code = LLMErrorCode(error.error_code)
-                    except ValueError:
-                        code = LLMErrorCode.INVALID_RESPONSE
-                    failure = LLMProviderError(code)
+                    failure = sanitized_provider_error(error)
                 except asyncio.CancelledError:
                     raise asyncio.CancelledError from None
                 finally:

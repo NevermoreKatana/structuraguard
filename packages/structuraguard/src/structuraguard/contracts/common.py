@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from structuraguard.contracts._base import FrozenContract, _redacted_validation_error
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 
 _CREDENTIAL_CANARY = re.compile(
     r"(?i)(?:"
@@ -487,6 +488,10 @@ class ValidationIssue(FrozenContract):
     severity: IssueSeverity
     message_key: IssueCodeStr
     source_refs: tuple[PhysicalSourceRef, ...] = ()
+
+    llm_schema_violation: LLMSchemaViolation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class StringScalar(FrozenContract):

@@ -1,5 +1,8 @@
 # LLM providers и routing M6-A/B
 
+Причины остановки до вызова модели и настройки выборки описаны в
+[диагностике лимитов LLM](llm-input-limits.md).
+
 Для offline-проверок semantic parsing используйте `FakeLLMProvider` с явно
 заданными responses и часами. Он реализует тот же `LLMProvider`, что и
 `OpenAICompatibleProvider`. Для полного запрета generation передайте
@@ -61,7 +64,7 @@ async def main() -> None:
         producer=ProducerMetadata(
             component_id="test_scanner",
             component_version="1.0.0",
-            sdk_version="0.3.0",
+            sdk_version="0.4.0",
         ),
         decision="allowed",
         status=PipelineStatus.COMPLETED,
@@ -250,6 +253,21 @@ schema и coercion отклоняются. Backend aliases следует сог
 `LLM_POLICY_DENIED`. Cancellation распространяет стандартный `CancelledError`
 после освобождения response и оставляет `cancelled` record. Raw HTTP exceptions,
 body, credentials и upstream model strings не копируются в errors/history.
+`LLM_SCHEMA_VIOLATION` содержит `schema_violation` и безопасные поля `details`:
+`stage`, `path` (tuple компонентов пути), `constraint`. Например, числовой
+`value` вместо строки даёт `provider_response`, `("value",)`, `string_type`;
+неактивный `offset` у column selector — `structure_plan_compilation`,
+`("plan", "fields", 0, "selector", "offset")`, `selector_fields`.
+Диагностика сохраняется через HTTP adapter, run и router. Этапы также различают
+`provider_adapter`, `structure_response`, `semantic_mapping_response`,
+`structure_plan_validation`, `structure_plan_binding`, `document_response`
+и `document_grounding`. Document issues сохраняют её в `llm_schema_violation`.
+Этап показывает место обнаружения, а не доказывает виновность модели или proxy.
+Неизвестные имена custom/extra fields заменяются на `*`, неизвестные ограничения —
+на `schema_constraint`; raw values, backend messages, notes и exception chain
+не переносятся. Для старого адаптера без диагностики возвращается этап
+`provider_adapter` с корневым путём.
+
 HTTPX/httpcore logging не выключается глобально: локальный trace убирает опасные
 response/exception diagnostics до DEBUG serialization; HTTPX diagnostic extensions
 очищаются до INFO log. Этот механизм проверяется на настоящем HTTP parser с

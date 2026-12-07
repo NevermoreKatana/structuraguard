@@ -26,6 +26,12 @@ from structuraguard.contracts.source import (
 from structuraguard.exceptions import SecurityPolicyError
 from structuraguard.ports.source import ParseContext, ProbeContext
 
+from ._application_log import (
+    TracebackState,
+    WrappedRecords,
+    application_anchor,
+    application_records,
+)
 from ._common import (
     LogParserLimits,
     PhysicalLine,
@@ -42,7 +48,7 @@ from ._common import (
     probe_lines,
     read_probe_sample,
 )
-from ._log_detection import ISO_SYSLOG_EVENT
+from ._log_detection import ISO_SYSLOG_EVENT, single_syslog
 
 _MEDIA_TYPES = frozenset({"text/x-log", "text/log", "application/x-log", "text/plain"})
 _EXTENSIONS = frozenset({".log"})
@@ -185,6 +191,10 @@ def _recognize(
             overflow,
         )
 
+    application = application_anchor(line)
+    if application is not None:
+        return _Recognition(application, ())
+
     kv_captures, keys, overflow = _bounded_key_value_captures(
         line,
         limit=max_capture_groups,
@@ -243,12 +253,16 @@ def _has_repeated_structure(
         )
         if recognition is None:
             continue
+        if application_anchor(line) is not None and not recognition.captures:
+            continue  # Отдельное начало трассировки ещё не подтверждает событие.
         recognizers[recognition.name] += 1
         if recognition.capture_overflow:
             overflowed.add(recognition.name)
         if recognizers[recognition.name] >= 2 and recognition.name in overflowed:
             raise _capture_limit_error(max_capture_groups)
-    return bool(recognizers) and max(recognizers.values()) >= 2
+    return (
+        bool(recognizers) and max(recognizers.values()) >= 2
+    ) or application_records(lines) is not None
 
 
 class LogParser:
@@ -309,9 +323,13 @@ class LogParser:
             limits=self._limits,
         )
         lines = probe_lines(text, max_lines=_MAX_PROBE_LINES)
-        structured = is_text_like(text) and _has_repeated_structure(
-            lines,
-            max_capture_groups=self._limits.max_capture_groups,
+        structured = is_text_like(text) and (
+            _has_repeated_structure(
+                lines, max_capture_groups=self._limits.max_capture_groups
+            )
+            or single_syslog(
+                source.display_name, lines, complete=len(sample) == source.size_bytes
+            )
         )
         structure = ProbeSignal(
             kind=ProbeSignalKind.INTERNAL_STRUCTURE,
@@ -462,20 +480,36 @@ class LogParser:
         current: list[PhysicalLine] = []
         current_chars = 0
         current_recognition: _Recognition | None = None
+        trace: TracebackState | None = None
         block_order = 0
         value_number = 1
         budget = UnitBudget.from_context(self.adapter_id, context)
 
-        async for line in iter_physical_lines(
-            source,
-            context,
-            self._limits,
-            adapter_id=self.adapter_id,
-        ):
-            recognition = _recognize(
-                line.text,
-                max_capture_groups=self._limits.max_capture_groups,
+        async def marked_lines() -> AsyncIterator[tuple[PhysicalLine, bool]]:
+            wrapped = WrappedRecords[PhysicalLine](lambda line: line.text)
+            async for line in iter_physical_lines(
+                source,
+                context,
+                self._limits,
+                adapter_id=self.adapter_id,
+            ):
+                for item in wrapped.push(line):
+                    yield item
+            for item in wrapped.finish():
+                yield item
+
+        async for line, wrapped_continuation in marked_lines():
+            recognition = (
+                None
+                if wrapped_continuation
+                or (trace is not None and trace.consume(line.text))
+                else _recognize(
+                    line.text,
+                    max_capture_groups=self._limits.max_capture_groups,
+                )
             )
+            if recognition is not None:
+                trace = TracebackState.start(recognition.name)
             if recognition is not None and current:
                 unit, value_number = self._event_unit(
                     source,

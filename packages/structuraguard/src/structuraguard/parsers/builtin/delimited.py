@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import json
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
@@ -11,7 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from fractions import Fraction
 from io import StringIO
-from typing import Final, cast
+from typing import Final, Never, cast
 
 from structuraguard.contracts._base import CanonicalInput, canonical_sha256_value
 from structuraguard.contracts.common import (
@@ -40,6 +42,7 @@ from structuraguard.exceptions import ParserError, SecurityPolicyError
 from structuraguard.parsers._hashing import batch_fingerprint, manifest_fingerprint
 from structuraguard.ports.source import ParseContext, ProbeContext, SourceReader
 
+from ._application_log import application_records
 from ._common import (
     EncodingDetection,
     TextParserLimits,
@@ -56,10 +59,10 @@ from ._common import (
     probe_lines,
     read_probe_sample,
 )
-from ._log_detection import has_syslog_envelopes
+from ._log_detection import has_syslog_envelopes, single_syslog
 
 _SCHEMA_VERSION: Final = "1.1.0"
-_SDK_VERSION: Final = "0.3.0"
+_SDK_VERSION: Final = "0.4.0"
 _PLACEHOLDER_FINGERPRINT: Final = "sha256:" + "0" * 64
 _MAX_INDEXED_REFS: Final = 10_000
 _MAX_TOKENIZER_SLICE_CHARS: Final = 4_096
@@ -77,6 +80,87 @@ _CSV_MEDIA_TYPES = frozenset({"text/csv", "application/csv"})
 _TSV_MEDIA_TYPES = frozenset({"text/tab-separated-values", "text/tsv"})
 _CSV_EXTENSIONS = frozenset({".csv"})
 _TSV_EXTENSIONS = frozenset({".tsv", ".tab"})
+
+
+def _json_container_sample(text: str, *, complete: bool) -> bool:
+    """Не выдавать чужие JSON quotes за доказательство повреждённого CSV.
+
+    Проверяется только уже ограниченный probe sample. Числа остаются строками;
+    полный JSON parser отдельно проверяет syntax, nesting и resource limits.
+    """
+    if text.lstrip()[:1] not in {"{", "["}:
+        return False
+
+    def container(value: str) -> bool:
+        try:
+            decoded = json.loads(value, parse_int=str, parse_float=str)
+        except (json.JSONDecodeError, RecursionError):
+            return False
+        return isinstance(decoded, dict | list)
+
+    if complete and container(text):
+        return True
+    lines = text.splitlines(keepends=True)
+    records = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        if not complete and not line.endswith(("\r", "\n")):
+            return False
+        if not container(line):
+            return False
+        records += 1
+        if records == 2:
+            return True
+    return False
+
+
+def _html_document_signature(text: str) -> bool:
+    """Явный HTML head принадлежит inert HTML adapter, а не CSV heuristic."""
+    head = text.removeprefix("\ufeff").lstrip().casefold()
+    if head.startswith("<html") and head[5:6] in {">", "/", " ", "\t", "\r", "\n"}:
+        return True
+    if not head.startswith("<!doctype") or head[9:10] not in {" ", "\t", "\r", "\n"}:
+        return False
+    name = head[len("<!doctype") :].lstrip()
+    return name.startswith("html") and name[4:5] in {">", " ", "\t", "\r", "\n", "["}
+
+
+def _xml_container_sample(text: str, *, complete: bool) -> bool:
+    """Подтвердить XML grammar на bounded sample без DOM, DTD и resolver.
+
+    Частичный sample достаточен только после завершённого root start tag.
+    Specialist повторно проверяет исходные bytes и полный документ.
+    """
+    head = text.removeprefix("\ufeff").lstrip()
+    if not head.startswith("<") or _html_document_signature(text):
+        return False
+    from xml.parsers.expat import ExpatError, ParserCreate
+
+    parser = ParserCreate(namespace_separator="}")
+    has_root = False
+
+    def root(_name: str, _attributes: dict[str, str]) -> None:
+        nonlocal has_root
+        has_root = True
+
+    def deny(*_arguments: object) -> Never:
+        raise SecurityPolicyError(
+            error_code="SECURITY_INPUT_REJECTED",
+            message="XML DTD и entities запрещены.",
+            details={"reason": "xml_dtd_or_entity"},
+        )
+
+    parser.StartElementHandler = root
+    parser.StartDoctypeDeclHandler = deny
+    parser.EntityDeclHandler = deny
+    parser.ExternalEntityRefHandler = deny
+    parser.SkippedEntityHandler = deny
+    try:
+        parser.Parse(text, complete)
+    except ExpatError:
+        return False
+    return has_root
 
 
 def _positive_int(value: int, *, field_name: str, maximum: int) -> None:
@@ -173,8 +257,11 @@ class DelimitedDetectionOptions:
     quote_chars: tuple[str | None, ...] = ('"', "'")
     escape_chars: tuple[str | None, ...] = (None, "\\")
     dialect_override: DelimitedDialect | None = None
+    allow_single_column: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.allow_single_column) is not bool:
+            raise ValueError("allow_single_column должен быть bool")
         _candidate_tuple(
             cast(tuple[str | None, ...], self.delimiters),
             field_name="delimiters",
@@ -832,6 +919,7 @@ async def _detect_dialect(
     sample_is_complete: bool,
     options: DelimitedDetectionOptions,
     limits: DelimitedParserLimits,
+    display_name: str = "",
 ) -> _DialectDetection | None:
     dialects = _dialects(options, maximum=limits.max_dialect_candidates)
 
@@ -996,6 +1084,30 @@ async def _detect_dialect(
                     raise
                 raise strong_limit.error
             raise _AmbiguousDialect
+        # В одной колонке разделитель не встречается. Расширение выбирает
+        # допустимый dialect только при корректной таблице с именованной колонкой.
+        suffix = display_name.rpartition(".")[2].lower()
+        separator = {"csv": ",", "tsv": "\t"}.get(suffix)
+        dialect = next((item for item in dialects if item.delimiter == separator), None)
+        if options.allow_single_column and dialect is not None and sample_is_complete:
+            single = _RowTokenizer(
+                dialect,
+                limits,
+                max_records=limits.max_lines,
+                retain_rows=True,
+            )
+            await _feed_detection_text(single, text, final=True)
+            rows = single.completed_rows
+            if (
+                len(rows) >= 2
+                and all(len(row.fields) == 1 for row in rows)
+                and re.fullmatch(
+                    r"[^\W\d][\w .-]{0,127}", rows[0].fields[0].value.strip()
+                )
+            ):
+                return _DialectDetection(
+                    dialect, None, Decimal("0.60"), ("PARSER_EXTENSION_FALLBACK",)
+                )
         return None
 
     best_score = max(candidate.score for candidate in candidates)
@@ -1550,20 +1662,37 @@ class DelimitedTextParser:
             limits=self._limits,
         )
         detection: _DialectDetection | None = None
-        is_syslog = (
-            self._detection_options.dialect_override is None
-            and has_syslog_envelopes(probe_lines(text, max_lines=256))
+        lines = probe_lines(text, max_lines=256)
+        is_structured_log = self._detection_options.dialect_override is None and (
+            has_syslog_envelopes(lines)
+            or single_syslog(
+                source.display_name, lines, complete=len(sample) == source.size_bytes
+            )
+            or (
+                not source.display_name.casefold().endswith((".csv", ".tsv"))
+                and application_records(lines) is not None
+            )
         )
-        if is_text_like(text) and source.size_bytes > 0 and not is_syslog:
+        if is_text_like(text) and source.size_bytes > 0 and not is_structured_log:
             try:
                 detection = await _detect_dialect(
                     text,
                     sample_is_complete=len(sample) == source.size_bytes,
                     options=self._detection_options,
                     limits=self._limits,
+                    display_name=source.display_name,
                 )
             except _MalformedRow as error:
-                raise _malformed_error(error) from None
+                if self._detection_options.dialect_override is not None or not (
+                    _json_container_sample(
+                        text, complete=len(sample) == source.size_bytes
+                    )
+                    or _html_document_signature(text)
+                    or _xml_container_sample(
+                        text, complete=len(sample) == source.size_bytes
+                    )
+                ):
+                    raise _malformed_error(error) from None
             except _AmbiguousDialect:
                 raise ParserError(
                     error_code="PARSER_UNSUPPORTED_FEATURE",
@@ -1574,6 +1703,17 @@ class DelimitedTextParser:
                     },
                 ) from None
 
+        if (
+            detection is not None
+            and self._detection_options.dialect_override is None
+            and (
+                _html_document_signature(text)
+                or _xml_container_sample(
+                    text, complete=len(sample) == source.size_bytes
+                )
+            )
+        ):
+            detection = None
         supported = detection is not None
         if detection is not None:
             is_tsv = detection.dialect.delimiter == "\t"
@@ -1694,6 +1834,7 @@ class DelimitedTextParser:
                 sample_is_complete=len(prefix) == source.size_bytes,
                 options=self._detection_options,
                 limits=self._limits,
+                display_name=source.display_name,
             )
         except _MalformedRow as error:
             raise _malformed_error(error) from None

@@ -8,7 +8,7 @@ from structuraguard.contracts.constraint_validation import (
     ConstraintTablePolicy,
     ConstraintValidationPolicy,
 )
-from structuraguard.contracts.loading import DryRunRequest
+from structuraguard.contracts.loading import DryRunRequest, ParseReplayEvidence
 from structuraguard.contracts.mapping import ValidatedMappingPlan
 from structuraguard.contracts.normalization import NormalizationResult
 from structuraguard.contracts.parsing import ParseExecutionContext
@@ -42,6 +42,29 @@ def execution_context(data: NormalizedData) -> ParseExecutionContext:
         manifest=data.source.manifest,
         profile=run.result.structure_profile,
         max_records_per_batch=run.dependencies.parsing.records_per_batch,
+    )
+
+
+def load_snapshot(data: NormalizedData, checked: ValidatedMappingPlan) -> DryRunRequest:
+    """Связать normalized snapshot с физическим replay для каждого loader gate."""
+    transformed = any(
+        v.transformations
+        for b in data.batches
+        for r in b.records
+        for e in r.entities
+        for v in e.values
+    )
+    return DryRunRequest(
+        batches=data.batches,
+        mapping=checked.plan,
+        parse_evidence=ParseReplayEvidence(
+            source_batches=data.source.batches,
+            plan=data.plan,
+            context=execution_context(data),
+            options=data.source._run.dependencies.parsing.structural.execution,
+        )
+        if transformed
+        else None,
     )
 
 
@@ -82,7 +105,7 @@ async def validate(
                             ):
                                 await run.stop("DRY_RUN_PROVENANCE_UNVERIFIED")
         return await prepare(
-            DryRunRequest(batches=data.batches, mapping=checked.plan),
+            load_snapshot(data, checked),
             max_bytes=deps.max_snapshot_bytes,
             max_records=deps.max_records,
         )

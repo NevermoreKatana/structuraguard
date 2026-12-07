@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 
 from structuraguard.contracts.database import DatabaseType, TableCatalog
+from structuraguard.domain.serialized_timestamps import timestamp_type_supported
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,7 +50,7 @@ def key_columns_supported(
         elif dt.canonical_type in ("boolean", "date", "datetime", "uuid"):
             if dialect != "postgresql":
                 return False
-            if dt.canonical_type == "datetime" and dt.timezone is not True:
+            if dt.canonical_type == "datetime" and not timestamp_type_supported(dt):
                 return False
         elif dt.canonical_type == "text":
             indexes = [
@@ -118,6 +119,7 @@ def unique_keys(table: TableCatalog, dialect: str) -> tuple[UniqueKey, ...]:
                     "pg_catalog.bool_ops",
                     "pg_catalog.date_ops",
                     "pg_catalog.timestamptz_ops",
+                    "pg_catalog.timestamp_ops",
                     "pg_catalog.uuid_ops",
                 )
                 for k in index.keys

@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Annotated, Self
 
-from pydantic import Field, model_validator
+from pydantic import Field, StrictBool, model_validator
 
 from structuraguard.contracts._base import FrozenContract
 from structuraguard.contracts.common import (
@@ -36,6 +36,9 @@ class ParsePlanOptions(FrozenContract):
     max_output_batch_bytes: Annotated[PositiveInt, Field(le=16_777_216)] = 4_194_304
     max_records: Annotated[PositiveInt, Field(le=10_000_000)] = 1_000_000
     max_output_batches: Annotated[PositiveInt, Field(le=100_000)] = 10_000
+    normalize_semantic_types: StrictBool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
 
 
 class SelectionOperation(StrEnum):

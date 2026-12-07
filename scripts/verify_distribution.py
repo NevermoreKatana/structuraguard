@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 _DISTRIBUTION_NAME = "structuraguard"
-_VERSION = "0.3.0"
+_VERSION = "0.4.0"
 _WHEEL_NAME = f"{_DISTRIBUTION_NAME}-{_VERSION}-py3-none-any.whl"
 _SDIST_NAME = f"{_DISTRIBUTION_NAME}-{_VERSION}.tar.gz"
 _DIST_INFO = f"{_DISTRIBUTION_NAME}-{_VERSION}.dist-info"
@@ -127,6 +127,8 @@ _PACKAGE_FILES = frozenset(
         "structuraguard/contracts/normalization.py",
         "structuraguard/ports/normalization.py",
         "structuraguard/domain/scalar_grammar.py",
+        "structuraguard/domain/serialized_timestamps.py",
+        "structuraguard/domain/column_labels.py",
         "structuraguard/normalization/__init__.py",
         "structuraguard/normalization/_boundary.py",
         "structuraguard/normalization/registry.py",
@@ -147,6 +149,7 @@ _PACKAGE_FILES = frozenset(
         "structuraguard/mapping/tabular.py",
         "structuraguard/mapping/tabular_execution.py",
         "structuraguard/llm/_content.py",
+        "structuraguard/llm/_diagnostics.py",
         "structuraguard/mapping/_semantic_candidates.py",
         "structuraguard/mapping/_semantic_confidence.py",
         "structuraguard/mapping/_semantic_prompt.py",
@@ -194,6 +197,7 @@ _PACKAGE_FILES = frozenset(
         "structuraguard/structure/text_sources.py",
         "structuraguard/structure/semantic_request.py",
         "structuraguard/contracts/llm.py",
+        "structuraguard/contracts/llm_diagnostics.py",
         "structuraguard/database/__init__.py",
         "structuraguard/database/sqlite.py",
         "structuraguard/database/target.py",
@@ -255,7 +259,9 @@ _PACKAGE_FILES = frozenset(
         "structuraguard/parsers/builtin/_common.py",
         "structuraguard/parsers/builtin/_json.py",
         "structuraguard/parsers/builtin/_log_detection.py",
+        "structuraguard/parsers/builtin/_application_log.py",
         "structuraguard/parsers/builtin/_markup_detection.py",
+        "structuraguard/parsers/builtin/_wrapped_log.py",
         "structuraguard/parsers/builtin/_markup.py",
         "structuraguard/parsers/tika.py",
         "structuraguard/parsers/_tika_http.py",
@@ -409,6 +415,7 @@ _CONTRACT_EXPORTS = frozenset(
         "DeterministicMappingOptions",
         "DeterministicMappingResult",
         "FieldCandidates",
+        "RejectedCandidate",
         "MappingSafeSummary",
         "MappingScope",
         "MappingWeights",
@@ -502,6 +509,7 @@ _CONTRACT_EXPORTS = frozenset(
         "SemanticPlanProposal",
         "SemanticSelector",
         "LLMErrorCode",
+        "LLMSchemaViolation",
         "LLMExecutionEnvironment",
         "LLMPrompt",
         "LLMRequest",

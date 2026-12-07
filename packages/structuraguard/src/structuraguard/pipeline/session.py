@@ -43,7 +43,7 @@ from .state import TERMINAL, check_transition
 
 def producer() -> ProducerMetadata:
     return ProducerMetadata(
-        component_id="sdk_orchestrator", component_version="1.0.0", sdk_version="0.3.0"
+        component_id="sdk_orchestrator", component_version="1.0.0", sdk_version="0.4.0"
     )
 
 

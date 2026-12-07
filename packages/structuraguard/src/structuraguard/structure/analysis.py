@@ -208,7 +208,7 @@ class DeterministicStructureAnalyzer:
             producer=ProducerMetadata(
                 component_id="deterministic_structure_analyzer",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
         )
         analyzed_profile = StructureProfile.model_validate(payload)

@@ -1,11 +1,17 @@
 """Фиксированные lexical классы; token signatures никогда не компилируются."""
 
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Literal
 
 from structuraguard.contracts.common import ParsePlanKind
 from structuraguard.contracts.structure import TextObservation
-from structuraguard.parsers.builtin._log_detection import ISO_SYSLOG_EVENT
+from structuraguard.parsers.builtin._application_log import continuations
+from structuraguard.parsers.builtin._log_detection import (
+    ISO_SYSLOG_EVENT,
+    single_envelope,
+)
+from structuraguard.parsers.builtin.log import _recognize
 from structuraguard.structure._observations import Observations
 from structuraguard.structure._samples import Line, primitive
 
@@ -22,6 +28,30 @@ _LEVELS = frozenset(
         "FATAL",
     }
 )
+
+
+def syslog_records(lines: Sequence[str]) -> tuple[tuple[int, ...], ...] | None:
+    """Разделить полные соседние строки по минимум двум syslog envelope anchors."""
+    if len(lines) == 1 and single_envelope(lines[0]):
+        return ((0,),)
+    anchors = [ISO_SYSLOG_EVENT.match(line) is not None for line in lines]
+    if not anchors or not anchors[0] or sum(anchors) < 2:
+        return None
+    if any(
+        not anchor
+        and _recognize(line, max_capture_groups=64, enforce_capture_limit=False)
+        is not None
+        for line, anchor in zip(lines, anchors, strict=True)
+    ):
+        return None
+    records: list[list[int]] = []
+    for index, (anchor, wrapped) in enumerate(
+        zip(anchors, continuations(lines), strict=True)
+    ):
+        if anchor and not wrapped:
+            records.append([])
+        records[-1].append(index)
+    return tuple(tuple(record) for record in records)
 
 
 def key_values(text: str) -> tuple[str, ...]:

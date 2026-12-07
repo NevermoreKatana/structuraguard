@@ -345,7 +345,7 @@ class SemanticParsingSession:
             producer=ProducerMetadata(
                 component_id="semantic_parsing_session",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             status=status,
             source_fingerprint=result.manifest.source.source_fingerprint,

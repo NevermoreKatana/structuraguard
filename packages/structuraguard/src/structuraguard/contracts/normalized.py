@@ -56,8 +56,28 @@ class NormalizedValue(FrozenContract):
             raise ValueError("origins должны быть уникальны")
         if self.selection is not None:
             operation = self.selection.operation.value
-            if self.transformations != (() if operation == "copy" else (operation,)):
+            prefix = () if operation == "copy" else (operation,)
+            conversions = self.transformations[len(prefix) :]
+            if self.transformations[: len(prefix)] != prefix or any(
+                item
+                not in {
+                    "remove_group_separator",
+                    "replace_decimal_separator",
+                    "casefold_boolean",
+                    "canonicalize_datetime",
+                    "normalize_utc_offset",
+                    "parse_boolean",
+                    "parse_integer",
+                    "parse_decimal",
+                    "parse_date",
+                    "parse_datetime",
+                }
+                for item in conversions
+            ):
                 raise ValueError("transformations не совпадают с selection")
+            # Это лишь DTO boundary; M12 повторяет конверсию по bound policy.
+            if conversions and conversions[-1] != "parse_" + self.normalized_value.kind:
+                raise ValueError("Конверсия не соответствует normalized type")
             if operation == "copy" and (
                 len(self.origins) != 1 or self.raw_value != self.origins[0].raw_value
             ):

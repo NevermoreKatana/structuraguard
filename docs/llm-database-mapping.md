@@ -101,9 +101,18 @@ usage и metadata фактических attempts. Полный proposal сод�
 `prepare_semantic_mapping(profile, catalog, scope=scope, ...)`, без scanner/provider
 и сетевых вызовов. Полный результат подготовки чувствителен.
 
-При раздельной настройке M9/M10 эффективный column top-k равен минимуму
-`ranking_options.top_k` и `options.top_k`; более широкий ranking не расширяет
-budget prompt. Результат M9 сохраняет competitor count для отброшенного хвоста.
+Первоначальный column top-k равен минимуму `ranking_options.top_k` и
+`options.top_k`. Если после оценки скрытый конкурент ещё может изменить решение,
+SDK повторяет подготовку с `max_expanded_candidates` (default/ceiling 10)
+и один раз дополнительно оценивает расширенную группу. Сначала оцениваются
+все первоначальные группы; расширение расходует оставшийся бюджет. Новый payload заново
+проходит scanner, membership/FK validation и общий call/token/time budget router.
+Лимиты payload/state/response сохраняются; при нехватке бюджета остаётся первое
+решение с `UNASSESSED_COMPETITOR`/`CANDIDATES_PRUNED` и review. Расширение не
+отключает проверку неоднозначности. Для жёсткого top-k задайте также
+`max_expanded_candidates=top_k` и согласуйте `ranking_options.top_k`.
+`prepare_semantic_mapping()` сам LLM не вызывает и возвращает первоначальный
+набор; дополнительную оценку выполняет `LLMSemanticMapper.propose()`.
 
 При создании HTTP provider зарегистрируйте `semantic_mapping_prompt()` и
 `semantic_mapping_response_schema()` из `structuraguard.mapping` в существующих
@@ -117,7 +126,8 @@ structured output и известные byte/token/context limits. JSON object m
 
 Mapper повторно проверяет snapshots, fingerprints и scope, затем вызывает M9.
 `parent_child` M8 связывает entity types в группы; `co_occurrence` не объявляется FK.
-Для каждой группы выполняется одна логическая заявка router. Default top-k — 5,
+Для каждой группы выполняется одна логическая заявка router и, при необходимости
+расширения, ещё одна в пределах общего бюджета. Default top-k — 5,
 ceiling — 10; таблицы выбираются только из column candidates. Generated,
 non-writable, system и запрещённые scope targets в writable candidates отсутствуют.
 

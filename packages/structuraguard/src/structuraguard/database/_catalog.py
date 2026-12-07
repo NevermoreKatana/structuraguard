@@ -54,7 +54,7 @@ def _assemble(
         producer=ProducerMetadata(
             component_id="database.inspector",
             component_version="1.0.0",
-            sdk_version="0.3.0",
+            sdk_version="0.4.0",
         ),
         schemas=snapshot.schemas,
     )

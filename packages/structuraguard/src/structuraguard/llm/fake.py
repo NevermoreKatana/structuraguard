@@ -278,6 +278,10 @@ class FakeLLMProvider:
             raise
         except LLMProviderError as error:
             call = record("failed", code=LLMErrorCode(error.error_code))
-            raise LLMProviderError(LLMErrorCode(error.error_code), call=call) from None
+            raise LLMProviderError(
+                LLMErrorCode(error.error_code),
+                call=call,
+                schema_violation=error.schema_violation,
+            ) from None
         record("success", response=response)
         return response

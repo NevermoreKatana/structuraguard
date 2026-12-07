@@ -17,7 +17,11 @@ from structuraguard.contracts.constraint_validation import (
 )
 from structuraguard.contracts.database import DatabaseMetadataSnapshot, TableCatalog
 from structuraguard.domain.constraint_semantics import unique_keys
-from structuraguard.domain.constraint_values import database_scalar, field_codes
+from structuraguard.domain.constraint_values import (
+    database_scalar,
+    database_value,
+    field_codes,
+)
 from structuraguard.domain.database_fingerprint import verify_database_fingerprint
 
 from ._inspection import failure
@@ -139,7 +143,9 @@ def _relation(table: TableCatalog, column_ids: tuple[str, ...]) -> Table:
             "float": Float(precision=53),
             "boolean": Boolean(),
             "date": Date(),
-            "datetime": DateTime(timezone=True),
+            "datetime": DateTime(
+                timezone=column.inspection.data_type.timezone is not False
+            ),
             "uuid": Uuid(),
             "text": String(),
             # None остаётся SQL NULL; строка не разбирается как JSON-документ.
@@ -189,7 +195,7 @@ def _predicate(
         ):
             raise failure("DB_CONSTRAINT_UNVERIFIED")
         scalar = database_scalar(column, scalar)
-        value: object = scalar.value
+        value: object = database_value(column, scalar)
         if kind == "uuid" and isinstance(scalar, StringScalar):
             value = UUID(scalar.value)
         predicates.append(operand.is_not_distinct_from(value))

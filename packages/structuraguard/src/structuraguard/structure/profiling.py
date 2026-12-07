@@ -226,7 +226,7 @@ class StructuralProfiler:
             producer=ProducerMetadata(
                 component_id="structural_profiler",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             evidence=evidence,
             observations=tuple(output.evidence),

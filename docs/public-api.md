@@ -18,7 +18,7 @@ M14: [SecurityPolicy/SecuritySession](resource-policy.md),
 [DatabasePolicy, AuditChain и parser runners](security-controls.md).
 M15: [SDK orchestrator, typed facade, IngestResult и sync lifecycle](sdk-orchestrator.md).
 
-Статус: подтверждённое поведение package `structuraguard` версии `0.3.0` в
+Статус: подтверждённое поведение package `structuraguard` версии `0.4.0` в
 текущей реализации M4, M5-A/B/C, bounded M6-A/B/C/D, M7, M8, M9, M10, M11 и standalone M12 A–D в
 scope соответствующих руководств, отдельные PostgreSQL API M13 A–D и controls M14.
 Самостоятельные APIs M14 подключаются явно. M15 соединяет source classification,

@@ -32,6 +32,10 @@ class LLMStructurePolicy(FrozenContract):
 
     execution: ParsePlanOptions = ParsePlanOptions()
     allowed_kinds: tuple[ParsePlanKind, ...] = tuple(ParsePlanKind)
+    # Учитывать полную сетку CSV как независимую проверку предложения модели.
+    corroborate_delimited_header: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
     max_sample_values: Annotated[PositiveInt, Field(le=256)] = 100
     max_catalog_refs: Annotated[PositiveInt, Field(le=512)] = 256
     max_candidates: Annotated[PositiveInt, Field(le=16)] = 8

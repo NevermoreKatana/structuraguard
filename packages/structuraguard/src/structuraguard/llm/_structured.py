@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
-from pydantic import Field, StrictStr
+from pydantic import Field, StrictStr, ValidationError
 
 from structuraguard.contracts._base import (
     CanonicalValue,
@@ -15,6 +15,7 @@ from structuraguard.contracts._base import (
 from structuraguard.contracts.common import ParserIdentifierStr, SchemaVersionStr
 from structuraguard.contracts.llm import LLMErrorCode, LLMPrompt
 from structuraguard.exceptions import LLMProviderError
+from structuraguard.llm._diagnostics import schema_failure
 
 if TYPE_CHECKING:
     from jsonschema import Draft202012Validator
@@ -159,8 +160,10 @@ class LLMResponseSchema:
         """Проверить типы/extra fields без coercion, repair и выполнения вывода."""
         try:
             self.model.model_validate_json(content, strict=True)
+        except ValidationError as error:
+            raise schema_failure("provider_response", error) from None
         except (ValueError, TypeError, RecursionError):
-            raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION) from None
+            raise schema_failure("provider_response") from None
 
 
 @dataclass(frozen=True, slots=True)

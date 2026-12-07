@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Final
 if TYPE_CHECKING:
     from structuraguard.contracts.execution import ParseExecutionIssue
     from structuraguard.contracts.llm import LLMCallRecord, LLMErrorCode
+    from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 
 type ErrorDetailScalar = str | int | float | bool | None
 type ErrorDetailInput = (
@@ -305,6 +306,8 @@ class LLMProviderError(StructuraGuardError):
             если граница router/analyzer/run отбросила недоверенный attached record.
         execution_issue: Диагностика локальной проверки плана SDK. Граница внешнего
             provider отбрасывает её; analyzer может передать её в HybridAnalysis.
+        schema_violation: Проверяемые stage/path/constraint для нарушения схемы;
+            исходные значения и сообщения backend не сохраняются.
 
     Повтор допустим только для transient timeout/rate-limit/unavailable;
     решение о retry принимает caller с собственным общим budget.
@@ -318,18 +321,39 @@ class LLMProviderError(StructuraGuardError):
         *,
         call: LLMCallRecord | None = None,
         execution_issue: ParseExecutionIssue | None = None,
+        schema_violation: LLMSchemaViolation | None = None,
     ) -> None:
         from structuraguard.contracts.execution import ParseExecutionIssue
+        from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 
-        self.call = call
         self.execution_issue = (
             ParseExecutionIssue.model_validate(execution_issue.model_dump())
             if execution_issue is not None
             else None
         )
+        self.schema_violation = (
+            LLMSchemaViolation.model_validate(
+                schema_violation.model_dump(warnings="error")
+            )
+            if schema_violation is not None and code.value == "LLM_SCHEMA_VIOLATION"
+            else None
+        )
+        self.call = call
+        diagnostic = self.schema_violation
         super().__init__(
             error_code=code.value,
-            message="LLM provider не завершил запрос",
+            message=(
+                f"Ошибка схемы: этап {diagnostic.stage}, путь /{'/'.join(map(str, diagnostic.path))}, ограничение {diagnostic.constraint}"
+                if diagnostic
+                else "LLM provider не завершил запрос"
+            ),
+            details={
+                "stage": diagnostic.stage,
+                "path": diagnostic.path,
+                "constraint": diagnostic.constraint,
+            }
+            if diagnostic
+            else None,
             retryable=code.value
             in {"LLM_TIMEOUT", "LLM_RATE_LIMIT", "LLM_UNAVAILABLE"},
         )

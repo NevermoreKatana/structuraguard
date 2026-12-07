@@ -9,6 +9,7 @@ from tests.fakes.llm import fixed_clock
 from tests.fakes.semantic import Scanner, context, encoded
 from tests.unit.parsers.builtin._support import collect, contexts_for, source_for
 from tests.unit.structure.test_execution import stream
+from tests.unit.structure.test_log_json_shapes import ENVELOPE_TIMESTAMP
 
 from structuraguard.contracts import (
     PipelineStatus,
@@ -45,12 +46,14 @@ def mixed_payload() -> dict[str, object]:
                 "refs": ["r0", "r4"],
                 "selector": "log_json",
                 "offset": 0,
+                "envelope_timestamp": ENVELOPE_TIMESTAMP,
                 "scalar_paths": [["level"], ["message"]],
             },
             {
                 "refs": ["r2"],
                 "selector": "log_json",
                 "offset": 0,
+                "envelope_timestamp": ENVELOPE_TIMESTAMP,
                 "scalar_paths": [["message"], ["status"]],
             },
         ],
@@ -64,11 +67,14 @@ def mixed_suggestion() -> dict[str, object]:
         (
             ("level", "level", ["r0", "r4"]),
             ("message", "message", ["r0", "r4"]),
+            ("syslog_timestamp_0", None, ["r0", "r4"]),
             ("result_message", "message", ["r2"]),
             ("status", "status", ["r2"]),
+            ("syslog_timestamp_1", None, ["r2"]),
             ("http_event", None, ["r1", "r3"]),
         )
     ):
+        timestamp = name.startswith("syslog_timestamp_")
         fields.append(
             {
                 "field_id": f"f{index}",
@@ -77,14 +83,18 @@ def mixed_suggestion() -> dict[str, object]:
                 "locale_hint": None,
                 "source_refs": refs,
                 "selector": {
-                    "kind": "log_json" if key else "log_record",
-                    "index": None,
-                    "offset": 0 if key else None,
+                    "kind": "log_json"
+                    if key
+                    else "log_piece"
+                    if timestamp
+                    else "log_record",
+                    "index": 0 if timestamp else None,
+                    "offset": 0 if key or timestamp else None,
                     "path": [{"operation": "key", "name": key, "occurrence": 0}]
                     if key
                     else [],
                     "value_source": None,
-                    "delimiter": None,
+                    "delimiter": "whitespace" if timestamp else None,
                     "target": None,
                     "key_equals": None,
                 },
@@ -116,9 +126,9 @@ def mixed_suggestion() -> dict[str, object]:
                 }
                 for i, (name, ids, refs) in enumerate(
                     (
-                        ("application", ["f0", "f1"], ["r0", "r4"]),
-                        ("result", ["f2", "f3"], ["r2"]),
-                        ("http_access", ["f4"], ["r1", "r3"]),
+                        ("application", ["f0", "f1", "f2"], ["r0", "r4"]),
+                        ("result", ["f3", "f4", "f5"], ["r2"]),
+                        ("http_access", ["f6"], ["r1", "r3"]),
                     )
                 )
             ],
@@ -279,11 +289,11 @@ async def test_native_mixed_plan_replays_all_events_without_confidence_penalty(
             [value.normalized_value.value for value in record.entities[0].values]
             for record in records
         ] == [
-            ["INFO", "Started"],
+            ["INFO", "Started", "2026-01-01T10:00:00Z"],
             [LINES[1]],
-            ["Done", None],
+            ["Done", None, "2026-01-01T10:00:02Z"],
             [LINES[3]],
-            ["INFO", "Stopped"],
+            ["INFO", "Stopped", "2026-01-01T10:00:04Z"],
         ]
         for index, record in enumerate(records):
             assert len(record.entities) == 1

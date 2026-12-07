@@ -88,6 +88,69 @@ async def test_two_source_fields_keep_collision_without_greedy_reassignment() ->
         assert not field.ambiguous and field.gap is None
 
 
+async def test_rejected_datetime_does_not_block_exact_message_target() -> None:
+    data = await profile(
+        {
+            "messgae": StringScalar(value="Send file"),
+            "datetime": StringScalar(value="2026-11-03T00:00:28+00:00"),
+        },
+        entity="logs",
+    )
+    db = catalog(table("logs", column("messgae")))
+    result = await DeterministicMapper(
+        DeterministicMappingOptions(
+            weights=MappingWeights(
+                name_similarity=Decimal("0.9"),
+                alias_match=Decimal(0),
+                type_compatibility=Decimal(0),
+                value_pattern_match=Decimal(0),
+                structural_context=Decimal("0.1"),
+                database_relation_score=Decimal(0),
+            )
+        )
+    ).rank(data, db, scope=scope_for(db))
+    message = result.field("logs", "messgae")
+    timestamp = result.field("logs", "datetime")
+    assert message.status == "auto_candidate"
+    assert message.candidates[0].confidence == 1
+    assert timestamp.status == "rejected"
+    assert timestamp.candidates[0].confidence == Decimal("0.1")
+    for field in (message, timestamp):
+        assert "TARGET_COLLISION" not in field.reasons
+        assert field.explanations[0].validation_penalty == 0
+
+
+async def test_review_boundary_contender_keeps_real_collision_before_penalty() -> None:
+    data = await profile(
+        {
+            "message": StringScalar(value="Send file"),
+            "message text": StringScalar(value="Other message"),
+        },
+        entity="logs",
+    )
+    db = catalog(table("logs", column("message")))
+    result = await DeterministicMapper(
+        DeterministicMappingOptions(
+            weights=MappingWeights(
+                name_similarity=Decimal("0.75"),
+                alias_match=Decimal(0),
+                type_compatibility=Decimal(0),
+                value_pattern_match=Decimal(0),
+                structural_context=Decimal("0.25"),
+                database_relation_score=Decimal(0),
+            )
+        )
+    ).rank(data, db, scope=scope_for(db))
+    message = result.field("logs", "message")
+    contender = result.field("logs", "message text")
+    assert message.status == "review"
+    assert contender.explanations[0].base_score == Decimal("0.7")
+    assert contender.status == "rejected"
+    for field in (message, contender):
+        assert "TARGET_COLLISION" in field.reasons
+        assert field.explanations[0].validation_penalty == Decimal("0.1")
+
+
 async def test_same_field_name_in_distinct_entities_is_not_merged() -> None:
     data = await profile(
         {"email": StringScalar(value="a@example.org")}, entity="customers"
@@ -168,7 +231,8 @@ async def test_name_only_weight_cannot_restore_hard_type_mismatch() -> None:
         DeterministicMappingOptions(weights=only_weight("name_similarity"))
     ).rank(await profile(), db, scope=scope_for(db))
     assert [c.target.table_id for c in result.fields[0].candidates] == ["public.right"]
-    assert "TYPE_INCOMPATIBLE" in result.fields[0].reasons
+    assert "TYPE_INCOMPATIBLE" not in result.fields[0].reasons
+    assert "TYPE_INCOMPATIBLE" in result.fields[0].rejected_candidates[0].reasons
 
 
 async def test_sdk_breakdown_reconstructs_final_score_and_preserves_inputs() -> None:
