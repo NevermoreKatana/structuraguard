@@ -3,11 +3,9 @@
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from jsonschema import Draft202012Validator
 from pydantic import Field, StrictStr
-from referencing import Registry
 
 from structuraguard.contracts._base import (
     CanonicalValue,
@@ -17,6 +15,9 @@ from structuraguard.contracts._base import (
 from structuraguard.contracts.common import ParserIdentifierStr, SchemaVersionStr
 from structuraguard.contracts.llm import LLMErrorCode, LLMPrompt
 from structuraguard.exceptions import LLMProviderError
+
+if TYPE_CHECKING:
+    from jsonschema import Draft202012Validator
 
 
 class LLMPromptTemplate(FrozenContract):
@@ -133,6 +134,9 @@ class LLMResponseSchema:
         if size > 65536:
             raise LLMProviderError(LLMErrorCode.CONTEXT_LIMIT)
         try:
+            from jsonschema import Draft202012Validator
+            from referencing import Registry
+
             # Ещё одна копия не позволяет callback удержать mutable wire schema.
             checked = parse_object(encoded)
             if checked.get("type") != "object":
@@ -166,7 +170,7 @@ class _PreparedResponseSchema:
     original: LLMResponseSchema = field(repr=False)
     schema_json: str = field(repr=False)
     fingerprint: str
-    validator: Draft202012Validator | None = field(default=None, repr=False)
+    validator: "Draft202012Validator | None" = field(default=None, repr=False)
 
     def validate(self, content: str) -> None:
         self.original.validate(content)
