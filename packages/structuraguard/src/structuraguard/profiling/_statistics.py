@@ -174,7 +174,7 @@ class FieldStats:
             if v
         )
 
-    def inference(self) -> TypeInference:
+    def inference(self, *, complete: bool = False) -> TypeInference:
         reasons = set(self.reasons)
         counts = self.candidates.copy()
         observed = set(self.kinds) - {"null"}
@@ -194,6 +194,11 @@ class FieldStats:
             in {"integer", "number", "decimal", "boolean", "date", "datetime", "money"}
             and candidates
             and candidates[0].kind != self.declared
+            and not (
+                self.declared == "number"
+                and observed
+                and observed <= {"integer", "decimal"}
+            )
         ):
             reasons.add("declared_type_conflict")
         declared_patterns: dict[str, tuple[PatternCode, ...]] = {
@@ -252,10 +257,19 @@ class FieldStats:
                 candidates=candidates,
                 reasons=tuple(sorted(reasons)),
             )
+        verified = (
+            complete
+            and self.checked == self.non_null
+            and first.count == self.non_null
+            and not second
+            and first.kind
+            in {"string", "integer", "number", "decimal", "boolean", "date", "datetime"}
+        )
         if (
             observed == {"string"}
             and first.kind != "string"
             and self.non_null < self.options.min_type_observations
+            and not verified
         ):
             reasons.add("insufficient_evidence")
             return TypeInference(
@@ -265,6 +279,7 @@ class FieldStats:
             )
         return TypeInference(
             status="resolved",
+            basis="full_scan" if verified else "statistical",
             inferred_type=first.kind,
             candidates=candidates,
             reasons=tuple(sorted(reasons)),

@@ -238,3 +238,74 @@ async def test_zero_penalty_cannot_remove_blocker_and_large_penalties_clamp(
     )
     assert choices[1].action == ("confirm" if penalty == "0" else "reject")
     assert confidence == (Decimal("0.990000") if penalty == "0" else Decimal(0))
+
+
+@pytest.mark.parametrize(
+    "enabled,score,extra,reason,expected",
+    [
+        (False, "1.000000", (), "SEMANTIC_MATCH", "confirm"),
+        (True, "1.000000", (), "SEMANTIC_MATCH", "auto"),
+        (True, "1.000000", (), "ENTITY_CONTEXT", "auto"),
+        (True, "1.000000", (), "INSUFFICIENT_EVIDENCE", "confirm"),
+        (True, "0.740000", (), "SEMANTIC_MATCH", "reject"),
+        (
+            True,
+            "1.000000",
+            ("DOMAIN_VALIDATION_REQUIRED",),
+            "SEMANTIC_MATCH",
+            "confirm",
+        ),
+        (True, "1.000000", ("CONFUSABLE_NAME",), "SEMANTIC_MATCH", "confirm"),
+    ],
+)
+async def test_explicit_generic_name_resolution_requires_llm_evidence(
+    enabled: bool, score: str, extra: tuple[str, ...], reason: str, expected: str
+) -> None:
+    data = await profile()
+    db = catalog(table("customers", column("email")))
+    prepared = await prepare_semantic_mapping(
+        data, db, scope=scope_for(db), ranking_options=mapping_options()
+    )
+    group = prepared.groups[0]
+    candidate = group.columns[0]
+    group = group.model_copy(
+        update={
+            "columns": (
+                candidate.model_copy(
+                    update={
+                        "explanation": candidate.explanation.model_copy(
+                            update={"blockers": ("GENERIC_NAME_ONLY", *extra)}
+                        )
+                    }
+                ),
+            )
+        }
+    )
+    decision = decision_for(group)
+    choice = decision.columns[0]
+    decision = decision.model_copy(
+        update={
+            "columns": (
+                choice.model_copy(
+                    update={
+                        "assessments": tuple(
+                            assessment.model_copy(
+                                update={"semantic_score": score, "reason_code": reason}
+                            )
+                            for assessment in choice.assessments
+                        ),
+                        "reason_code": reason,
+                    }
+                ),
+            )
+        }
+    )
+    choices, _, _, _ = aggregate(
+        group,
+        decision,
+        SemanticMappingOptions(allow_generic_name_resolution=enabled),
+    )
+    result = next(c for c in choices if c.source_id == candidate.source_id)
+    assert result.action == expected
+    if score == "0.740000":
+        assert "GENERIC_NAME_ONLY" in result.reasons

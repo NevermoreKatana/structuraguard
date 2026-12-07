@@ -114,6 +114,8 @@ class NormalizedProfilingOptions(_ProfileContract):
             не лимит RSS процесса. Остальные max_* задают отдельные бюджеты.
         type_support: Минимальная доля поддержки типа, по умолчанию Decimal 0.95.
         type_margin: Минимальный отрыв от конкурента, по умолчанию Decimal 0.10.
+        min_type_observations: Минимум для статистической гипотезы; полная
+            проверка единственного базового типа не требует 20 значений.
 
     Raises:
         ValueError: Недопустимое поле, несовместимые sample budgets или threshold
@@ -263,9 +265,12 @@ class TypeCandidate(_ProfileContract):
 
 
 class TypeInference(_ProfileContract):
-    """Ranked candidates и явная неоднозначность/недостаток evidence."""
+    """Гипотеза типа; full_scan подтверждает все ненулевые значения snapshot."""
 
     algorithm: Literal["type_inference_v1"] = "type_inference_v1"
+    basis: Literal["statistical", "full_scan"] = Field(
+        default="statistical", exclude_if=lambda value: value == "statistical"
+    )
     status: Literal["resolved", "ambiguous", "insufficient_evidence"]
     inferred_type: (
         Literal[

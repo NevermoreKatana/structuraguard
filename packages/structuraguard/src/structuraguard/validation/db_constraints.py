@@ -489,6 +489,10 @@ class _State:
         reported: set[str] = set()
         for row in rows:
             self.out.tick()
+            # Как и в key_values, не сравниваем ключи с невалидными компонентами.
+            # Непроверяемое поле уже отклонено на этапе validate_fields.
+            if any(cid in self.invalid[row.record_id] for cid in key.column_ids):
+                continue
             if not key.supported:
                 self.out.add("DB_CONSTRAINT_UNVERIFIED", row, key.column_ids)
                 continue

@@ -126,9 +126,14 @@ Estimate не доказывает UNIQUE и не обещает гаранти�
 `inference` содержит ranked candidates/support, status
 `resolved`/`ambiguous`/`insufficient_evidence`, inferred type только при resolved
 и список причин. Значения и заявленный `semantic_type` не переписываются.
-Специализированная интерпретация строк требует минимум 20 observations,
-support 0.95, margin 0.10 и полного scan coverage; обычный тип `string` может
-разрешиться сразу. Конфликт tagged kinds, locale, currency или declared
+Статистическая интерпретация строк требует `min_type_observations` (по умолчанию
+20), support 0.95 и margin 0.10. `inference.basis="full_scan"` означает, что
+после terminal manifest проверены все ненулевые значения, каждое соответствует
+единственному базовому типу и нет пропусков или конфликтов. Например, две строки
+`true`/`false` разрешаются в `boolean` без LLM и без снижения статистического порога.
+Базовые типы: string, integer, number, decimal, boolean, date, datetime.
+Для выборки, большинства значений и специализированных identifier/money гипотез
+остаётся `basis="statistical"`; отсутствие поля в старом DTO означает то же самое. Конфликт tagged kinds, locale, currency или declared
 semantic type сохраняется явно. Для однородного tagged scalar минимальная
 выборка не требуется. `0/1` сохраняют конкуренцию integer/boolean.
 

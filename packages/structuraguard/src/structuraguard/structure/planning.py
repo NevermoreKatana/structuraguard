@@ -144,7 +144,7 @@ class Planner:
             producer=ProducerMetadata(
                 component_id="deterministic_structure_analyzer",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             fields=fields,
             entities=entities,
@@ -255,12 +255,14 @@ class Planner:
                 fields = tuple(
                     ParseField(
                         field_id=f"column_{i}",
-                        semantic_name=f"{field_name(label, 'column')}_{i}",
+                        semantic_name=name,
                         semantic_type="unresolved",
                         source_refs=(table.reference,),
                         selector=TabularColumnSelector(column_index=i),
                     )
-                    for i, label, _ in header.cells
+                    for (i, _, _), name in zip(
+                        header.cells, _tabular_names(header), strict=True
+                    )
                 )
                 entity = ParseEntity(
                     entity_id="records",
@@ -622,6 +624,28 @@ class Planner:
                     ),
                 )
             )
+
+
+def _tabular_names(header: Row) -> tuple[str, ...]:
+    names = tuple(field_name(label, "column") for _, label, _ in header.cells)
+    # Суффикс дубликата не должен занимать имя реальной колонки, например name_2.
+    occupied = set(names)
+    suffixes: dict[str, int] = {}
+    result: list[str] = []
+    for name in names:
+        if name not in suffixes:
+            suffixes[name] = 1
+            result.append(name)
+            continue
+        suffix = suffixes[name] + 1
+        candidate = f"{name}_{suffix}"
+        while candidate in occupied:
+            suffix += 1
+            candidate = f"{name}_{suffix}"
+        suffixes[name] = suffix
+        occupied.add(candidate)
+        result.append(candidate)
+    return tuple(result)
 
 
 def _duplicated_line_blocks(lines: list[Line]) -> set[PhysicalSourceRef]:

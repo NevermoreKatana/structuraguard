@@ -80,7 +80,7 @@ def build_report(
         producer=ProducerMetadata(
             component_id="validation_engine",
             component_version="1.0.0",
-            sdk_version="0.3.0",
+            sdk_version="0.4.0",
         ),
         generated_at=generated_at,
         status=status,

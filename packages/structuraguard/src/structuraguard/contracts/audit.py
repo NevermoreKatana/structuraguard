@@ -60,7 +60,7 @@ class SecurityAuditEvent(FrozenContract):
     run_id: UUID
     actor_id: UUID
     occurred_at: UtcDateTime
-    sdk_version: Literal["0.3.0"] = "0.3.0"
+    sdk_version: Literal["0.3.0", "0.4.0"] = "0.4.0"
     kind: AuditKind
     status: Literal[
         "started", "completed", "rejected", "review", "failed", "cancelled"

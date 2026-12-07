@@ -102,10 +102,10 @@ def test_distribution_smoke_covers_m05_public_exports(
 def test_wheel_allowlist_still_rejects_unexpected_files(
     tmp_path: Path, unexpected: str
 ) -> None:
-    wheel = tmp_path / "structuraguard-0.3.0-py3-none-any.whl"
+    wheel = tmp_path / "structuraguard-0.4.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         for name in ("METADATA", "WHEEL", "RECORD"):
-            archive.writestr(f"structuraguard-0.3.0.dist-info/{name}", b"")
+            archive.writestr(f"structuraguard-0.4.0.dist-info/{name}", b"")
         archive.writestr(unexpected, b"inert test payload")
     verify_wheel = cast(Callable[[Path], object], VERIFIER_NAMESPACE["_verify_wheel"])
     with pytest.raises(VerificationError, match="неожиданные wheel contents"):
@@ -116,7 +116,7 @@ def test_sdist_member_limit_is_applied_during_streaming_read(tmp_path: Path) -> 
     archive_path = tmp_path / "too-many-members.tar.gz"
     with tarfile.open(archive_path, mode="w:gz") as archive:
         for index in range(513):
-            member = tarfile.TarInfo(f"structuraguard-0.3.0/file-{index}.txt")
+            member = tarfile.TarInfo(f"structuraguard-0.4.0/file-{index}.txt")
             member.size = 0
             archive.addfile(member, io.BytesIO())
 
@@ -146,7 +146,7 @@ def test_sdist_decompressed_stream_limit_covers_regular_member_payload(
     archive_path = tmp_path / "stream-limit.tar.gz"
     payload = b"x" * 8_192
     with tarfile.open(archive_path, mode="w:gz") as archive:
-        member = tarfile.TarInfo("structuraguard-0.3.0/file.txt")
+        member = tarfile.TarInfo("structuraguard-0.4.0/file.txt")
         member.size = len(payload)
         archive.addfile(member, io.BytesIO(payload))
 
@@ -160,8 +160,8 @@ def test_sdist_decompressed_stream_limit_covers_regular_member_payload(
 
 
 def test_dist_directory_rejects_gitignore(tmp_path: Path) -> None:
-    (tmp_path / "structuraguard-0.3.0-py3-none-any.whl").touch()
-    (tmp_path / "structuraguard-0.3.0.tar.gz").touch()
+    (tmp_path / "structuraguard-0.4.0-py3-none-any.whl").touch()
+    (tmp_path / "structuraguard-0.4.0.tar.gz").touch()
     (tmp_path / ".gitignore").touch()
 
     with pytest.raises(VerificationError, match="неожиданные файлы"):
@@ -217,7 +217,7 @@ def test_wheel_smoke_does_not_resolve_runtime_by_name_offline(
     monkeypatch.setitem(verifier_globals, "_venv_python", fake_venv_python)
     monkeypatch.setitem(verifier_globals, "_run_checked", fake_run_checked)
 
-    wheel = tmp_path / "structuraguard-0.3.0-py3-none-any.whl"
+    wheel = tmp_path / "structuraguard-0.4.0-py3-none-any.whl"
     wheel.touch()
     verify_installed_wheel(
         uv=Path("/tool/uv"),

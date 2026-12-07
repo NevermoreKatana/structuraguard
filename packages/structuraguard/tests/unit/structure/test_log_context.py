@@ -89,6 +89,25 @@ async def test_syslog_request_preserves_nineteen_events_in_native_context() -> N
             )
             for index, path in enumerate(paths)
         )
+        fields += (
+            SemanticFieldProposal(
+                field_id=f"f{len(paths)}",
+                semantic_name="syslog_timestamp",
+                semantic_type="string",
+                locale_hint=None,
+                source_refs=scope[:4],
+                selector=SemanticSelector(
+                    kind="log_piece",
+                    index=0,
+                    offset=0,
+                    path=(),
+                    value_source=None,
+                    delimiter="whitespace",
+                    target=None,
+                    key_equals=None,
+                ),
+            ),
+        )
         suggestion = LLMStructureSuggestion(
             schema_version="1.0.0",
             decision="plan",
@@ -109,7 +128,7 @@ async def test_syslog_request_preserves_nineteen_events_in_native_context() -> N
                         entity_id="records",
                         entity_type="events",
                         parent_entity_id=None,
-                        field_ids=tuple(f"f{index}" for index in range(len(paths))),
+                        field_ids=tuple(f"f{index}" for index in range(len(fields))),
                         path=(),
                         records=tuple((ref,) for ref in scope),
                     ),
@@ -203,7 +222,9 @@ async def test_syslog_request_preserves_nineteen_events_in_native_context() -> N
             for batch in output
             for record in batch.records
         ] == [
-            ["1" if len(path) == 2 else row[path[0]] for path in paths] for row in rows
+            ["1" if len(path) == 2 else row[path[0]] for path in paths]
+            + [line.split()[0]]
+            for row, line in zip(rows, lines, strict=True)
         ]
         assert all(
             value.origins[0].source_ref.kind.value == "line"

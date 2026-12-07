@@ -13,6 +13,7 @@ from tests.unit.structure.test_execution import stream
 
 from structuraguard.contracts import LLMRequest, LLMResponse
 from structuraguard.contracts.llm import LLMBudget, LLMErrorCode
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 from structuraguard.exceptions import LLMProviderError
 from structuraguard.llm.run import LLMRunProvider
 from structuraguard.parsers.builtin import DelimitedTextParser
@@ -20,6 +21,45 @@ from structuraguard.structure import LLMStructureAnalyzer
 
 pytestmark = pytest.mark.anyio
 CANARY = "upstream-secret-canary-m06"
+
+
+@pytest.mark.parametrize("forged", [False, True])
+async def test_schema_diagnostics_survive_router_without_foreign_text(
+    forged: bool,
+) -> None:
+    class SchemaDeployment(Deployment):
+        async def generate_structured(self, request: LLMRequest) -> LLMResponse:
+            error = LLMProviderError(
+                LLMErrorCode.SCHEMA_VIOLATION,
+                schema_violation=LLMSchemaViolation(
+                    stage="provider_response",
+                    path=("columns", 0, "semantic_score"),
+                    constraint="string_type",
+                ),
+            )
+            if forged:
+                assert error.schema_violation is not None
+                error.schema_violation = error.schema_violation.model_copy(
+                    update={"path": (CANARY,), "constraint": CANARY}
+                )
+            error.add_note(CANARY)
+            raise error
+
+    router = router_for((SchemaDeployment("schema"),))
+    with pytest.raises(LLMProviderError) as raised:
+        await router.generate_structured(approved_request(router))
+    error = raised.value
+    assert error.details["stage"] == "provider_response"
+    assert error.details["path"] == (
+        ("*",) if forged else ("columns", 0, "semantic_score")
+    )
+    assert error.details["constraint"] == (
+        "schema_constraint" if forged else "string_type"
+    )
+    assert CANARY not in "".join(traceback.format_exception(error)) + repr(
+        error.details
+    )
+    assert router.calls[0].error_code == LLMErrorCode.SCHEMA_VIOLATION
 
 
 class FailingDeployment(Deployment):

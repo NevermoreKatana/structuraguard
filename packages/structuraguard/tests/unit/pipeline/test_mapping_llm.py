@@ -48,7 +48,10 @@ class DeferredProvider:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("unavailable", (False, True))
-async def test_mapping_llm_result_reaches_load_report(unavailable: bool) -> None:
+@pytest.mark.parametrize("llm_first", (False, True))
+async def test_mapping_llm_result_reaches_load_report(
+    unavailable: bool, llm_first: bool
+) -> None:
     db = FakeDatabase()
     table = db.catalog.schemas[0].tables[0]
     db.catalog = make_catalog(
@@ -79,9 +82,15 @@ async def test_mapping_llm_result_reaches_load_report(unavailable: bool) -> None
             ),
         }
     )
+    if llm_first:
+        ranking = original.ranking
     deps = replace(
         original,
-        parsing=ParsingPolicy(mode=SemanticParsingMode.LLM_ASSISTED),
+        parsing=ParsingPolicy(
+            mode=SemanticParsingMode.LLM_FIRST
+            if llm_first
+            else SemanticParsingMode.LLM_ASSISTED
+        ),
         ranking=ranking,
         scanner=Scanner(),
         providers=(provider,),
@@ -105,7 +114,17 @@ async def test_mapping_llm_result_reaches_load_report(unavailable: bool) -> None
         request(b'[{"name":"Ada","city":"Riga"},{"name":"Bob","city":"Oslo"}]')
     )
     async with source:
-        plan = await sdk.create_parse_plan(source)
+        if llm_first:
+            from structuraguard.contracts.parsing import StructurePlanCreated
+            from structuraguard.structure import DeterministicStructureAnalyzer
+
+            analysis = await DeterministicStructureAnalyzer().analyze(source.replay())
+            assert isinstance(analysis, StructurePlanCreated)
+            plan = analysis.plan
+        else:
+            draft = await sdk.create_parse_plan(source)
+            assert draft is not None
+            plan = draft
         assert plan
         data = await sdk.parse_semantically(source, plan=plan)
         profile = await sdk.profile_records(data)

@@ -263,7 +263,7 @@ class InjectionAwareSecurityScanner:
                 "producer": ProducerMetadata(
                     component_id="injection_aware_scanner",
                     component_version="1.0.0",
-                    sdk_version="0.3.0",
+                    sdk_version="0.4.0",
                 ),
                 "artifact_fingerprints": tuple(
                     dict.fromkeys(

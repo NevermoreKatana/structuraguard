@@ -31,6 +31,7 @@ from structuraguard.contracts.document_semantics import (
 )
 from structuraguard.contracts.execution import ParseExecutionIssue, ParsePlanOptions
 from structuraguard.contracts.llm import LLMCallRecord, LLMErrorCode
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 from structuraguard.contracts.parsing import (
     LogJsonSelector,
     LogParsePlan,
@@ -87,11 +88,18 @@ from structuraguard.structure.validation import (
 
 
 def semantic_issue(
-    code: str, refs: tuple[PhysicalSourceRef, ...] = ()
+    code: str,
+    refs: tuple[PhysicalSourceRef, ...] = (),
+    *,
+    diagnostic: LLMSchemaViolation | None = None,
 ) -> ValidationIssue:
     """Machine-readable issue без source text и provider error body."""
     return ValidationIssue(
-        code=code, severity=IssueSeverity.WARNING, message_key=code, source_refs=refs
+        code=code,
+        severity=IssueSeverity.WARNING,
+        message_key=code,
+        source_refs=refs,
+        llm_schema_violation=diagnostic,
     )
 
 
@@ -691,7 +699,9 @@ class HybridStructureAnalyzer:
                 )
             issues = proposed.issues
         except LLMProviderError as error:
-            issues = (semantic_issue(error.error_code),)
+            issues = (
+                semantic_issue(error.error_code, diagnostic=error.schema_violation),
+            )
             execution_issue = error.execution_issue
         finally:
             if self.last_analysis is not None:
@@ -704,6 +714,7 @@ class HybridStructureAnalyzer:
             in {
                 LLMErrorCode.UNSAFE_CONTENT,
                 LLMErrorCode.POLICY_DENIED,
+                LLMErrorCode.INPUT_SCAN_LIMIT,
                 LLMErrorCode.SECURITY_REVIEW_REQUIRED,
                 "SECURITY_INJECTION_REVIEW",
             }
@@ -985,13 +996,15 @@ class HybridStructureAnalyzer:
                 "block_refs",
             }
         )
-        field_order = {f.field_id: i for i, f in enumerate(plan.fields)}
+        selections = {f.field_id: f.selector.canonical_json() for f in plan.fields}
         entity_order = {e.entity_id: i for i, e in enumerate(plan.entities)}
-        data["selections"] = tuple(f.selector.canonical_json() for f in plan.fields)
+        # Порядок деклараций полей не меняет выборку: grouping ссылается на IDs.
+        # Сравниваем multiset selectors, сохраняя кратность и принадлежность entity.
+        data["selections"] = tuple(sorted(selections.values()))
         data["groups"] = tuple(
             (
                 e.grouping.canonical_json(),
-                tuple(field_order[f] for f in e.field_ids),
+                tuple(sorted(selections[f] for f in e.field_ids)),
                 entity_order[e.parent_entity_id] if e.parent_entity_id else None,
             )
             for e in plan.entities

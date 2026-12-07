@@ -104,4 +104,4 @@ def test_json_wire_rejects_ambiguous_or_array_paths(
         key_equals=None,
     )
     with pytest.raises(LLMProviderError):
-        _selector(value)
+        _selector(value, ("plan", "fields", 0, "selector"))

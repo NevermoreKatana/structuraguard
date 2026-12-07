@@ -76,7 +76,9 @@ DB identity; нормализованные имена используются 
 | `ambiguous` | Есть конкуренты с недостаточным отрывом, даже при `top_k=1` |
 | `gap` | Разница двух лучших base scores; `None`, если второго кандидата нет |
 | `competitor_count`, `tie_count` | Число admissible targets и число лучших с равным score до top-k |
-| `reasons` | Безопасные machine-readable diagnostics, включая исключённые несовместимости |
+| `reasons` | Причины лучшего соответствия; если кандидатов нет — причины отсутствия соответствия |
+| `rejected_candidates` | До 10 исключённых альтернатив: `target` и её `reasons` |
+| `rejection_count` | Полное количество исключённых несовместимых альтернатив до ограничения диагностики |
 
 `rejected` сохраняет низкооценённых кандидатов для анализа. `unmapped` означает,
 что admissible candidates нет. `auto_candidate` — рекомендация; это не
@@ -180,7 +182,14 @@ Description/comments не исполняются и не используютс�
 Mapper использует агрегаты M8, включая native observed kinds, pattern counts,
 coverage, lengths и extrema. Raw samples не участвуют в scoring. Несовместимый
 тип, известный overflow или потеря формата identifier исключают target.
-String→DATE/NUMERIC/UUID остаётся `conditional` с `TRANSFORMATION_REQUIRED`.
+String→BOOLEAN/DATE/NUMERIC/UUID при подтверждённых значениях остаётся `conditional`
+с `TRANSFORMATION_REQUIRED`: тип распознан, но преобразование ещё должно войти
+в проверяемый план. Файл из двух строк `true`/`false` уже даёт такую рекомендацию.
+При дословной записи string→text конкуренция number/phone и неоднозначность
+locale/currency/timezone не создают `TYPE_EVIDENCE_INCOMPLETE`. Ограничения длины,
+NULL, domain/enum, parse issues и конфликт declared type сохраняются.
+`TYPE_INCOMPATIBLE` отвергнутой альтернативы хранится отдельно и не становится
+причиной отказа совместимого выбранного соответствия.
 Unknown types, domain checks, enum membership, precision/scale и timezone могут
 требовать дальнейшей validation. SQLite affinity сама по себе не подтверждает
 совместимость. Null/default и generated/writable учитываются раздельно.

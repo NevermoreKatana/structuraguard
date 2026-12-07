@@ -22,7 +22,9 @@ async def test_small_complete_strings_are_compatible_with_text(text: str) -> Non
         normalized_stream([{"postal_codde": StringScalar(value=text)}] * 3)
     )
     field = profile.fields[0]
-    assert field.inference.status == "insufficient_evidence"
+    assert field.inference.status == (
+        "resolved" if text == "101000" else "insufficient_evidence"
+    )
     compatibility = type_compatibility(field, column("postal_code"))
     assert compatibility.status == "compatible"
     assert compatibility.blockers == ()
@@ -53,7 +55,7 @@ async def test_small_strings_do_not_bypass_conversion_or_column_constraints() ->
     field = profile.fields[0]
     number = type_compatibility(field, column("postal_code", "integer"))
     assert number.status != "compatible"
-    assert "TYPE_EVIDENCE_INCOMPLETE" in number.blockers
+    assert number.blockers == ("TRANSFORMATION_REQUIRED",)
     limited = column("postal_code").model_copy(
         update={
             "inspection": ColumnInspectionMetadata(

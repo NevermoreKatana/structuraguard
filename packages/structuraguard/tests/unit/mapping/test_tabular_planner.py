@@ -173,6 +173,12 @@ async def test_cyrillic_semantics_receive_real_values_and_all_scoped_columns() -
             "label": "Индекс",
             "sample_values": ["666333", "001234"],
             "copy_type_compatible_target_ids": ["c0", "c1"],
+            "copy_type_unassessed_target_ids": [],
+            "copy_type_evidence": {
+                "status": "complete",
+                "complete_non_null_samples": 2,
+                "truncated_samples": 0,
+            },
             "split_candidates": [],
         }
     ]
@@ -575,7 +581,7 @@ def test_prompt_distinguishes_compound_labels_from_values_without_example_bias()
     None
 ):
     prompt = tabular_import_prompt()
-    assert prompt.version == "1.12.0"
+    assert prompt.version == "1.16.0"
     assert "order of ALL components" in prompt.text
     assert "family name plus given name" in prompt.text
     assert "omissions are valid and do not make the plan ambiguous" in prompt.text

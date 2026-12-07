@@ -2,6 +2,8 @@
 
 from decimal import Decimal
 
+from pydantic import ValidationError
+
 from structuraguard.contracts._base import canonical_sha256_value
 from structuraguard.contracts.analysis import (
     ExplicitRecordGrouping,
@@ -37,6 +39,7 @@ from structuraguard.contracts.semantic import (
 )
 from structuraguard.exceptions import LLMProviderError
 from structuraguard.llm._content import reject_active_content as reject_active_content
+from structuraguard.llm._diagnostics import schema_failure
 from structuraguard.structure.semantic_samples import SemanticSampleCatalog
 
 
@@ -51,7 +54,9 @@ def _steps(path: tuple[SemanticPathStep, ...]) -> tuple[TreeStep, ...]:
     )
 
 
-def _selector(value: SemanticSelector) -> ParseFieldSelector:
+def _selector(
+    value: SemanticSelector, path: tuple[str | int, ...]
+) -> ParseFieldSelector:
     nullable = value.model_dump(exclude={"kind", "path"})
     active = {key for key, item in nullable.items() if item is not None}
     required = {
@@ -66,7 +71,14 @@ def _selector(value: SemanticSelector) -> ParseFieldSelector:
     if value.kind == "document" and value.target == "value":
         expected = {*expected, "key_equals"}
     if active != expected or (value.path and value.kind not in {"tree", "log_json"}):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+        raise schema_failure(
+            "structure_plan_compilation",
+            path=(
+                *path,
+                sorted(active ^ expected)[0] if active != expected else "path",
+            ),
+            constraint="selector_fields",
+        )
     if value.kind == "column":
         assert value.index is not None
         return TabularColumnSelector(column_index=value.index)
@@ -110,7 +122,11 @@ def proposal_confidence(
     chosen = [catalog.candidates[alias] for alias in suggestion.candidate_ids]
     if suggestion.plan is not None:
         if any(c.plan_kind.value != suggestion.plan.kind for c in chosen):
-            raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+            raise schema_failure(
+                "structure_plan_compilation",
+                path=("plan", "kind"),
+                constraint="candidate_kind",
+            )
         if not chosen:
             chosen = [
                 c
@@ -130,7 +146,9 @@ def compile_plan(
     """Разрешить aliases/paths, проверить grammar и назначить собственные lineage."""
     proposed = suggestion.plan
     if proposed is None:
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+        raise schema_failure(
+            "structure_plan_compilation", path=("plan",), constraint="missing"
+        )
     if (
         proposed.kind not in policy.allowed_kinds
         or len(proposed.fields) > policy.max_fields
@@ -140,13 +158,19 @@ def compile_plan(
     reject_active_content(proposed.canonical_json())
     fields: list[ParseField] = []
     entities: list[ParseEntity] = []
+    path: tuple[str | int, ...] = ("plan",)
     try:
-        for field in proposed.fields:
+        for index, field in enumerate(proposed.fields):
+            path = ("plan", "fields", index)
             if (
                 field.locale_hint is not None
                 and field.locale_hint not in policy.allowed_locales
             ):
-                raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                raise schema_failure(
+                    "structure_plan_compilation",
+                    path=(*path, "locale_hint"),
+                    constraint="allowed_locale",
+                )
             fields.append(
                 ParseField(
                     field_id=field.field_id,
@@ -156,22 +180,35 @@ def compile_plan(
                     source_refs=tuple(
                         catalog.resolve(ref) for ref in field.source_refs
                     ),
-                    selector=_selector(field.selector),
+                    selector=_selector(field.selector, (*path, "selector")),
                 )
             )
-        for entity in proposed.entities:
+        for index, entity in enumerate(proposed.entities):
+            path = ("plan", "entities", index)
             grouping: TabularRowGrouping | TreeNodeGrouping | ExplicitRecordGrouping
             if proposed.kind == "tabular":
                 if entity.path or entity.records:
-                    raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                    raise schema_failure(
+                        "structure_plan_compilation",
+                        path=(*path, "path"),
+                        constraint="entity_grouping",
+                    )
                 grouping = TabularRowGrouping()
             elif proposed.kind == "tree":
                 if entity.records:
-                    raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                    raise schema_failure(
+                        "structure_plan_compilation",
+                        path=(*path, "records"),
+                        constraint="entity_grouping",
+                    )
                 grouping = TreeNodeGrouping(record_steps=_steps(entity.path))
             else:
                 if entity.path:
-                    raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                    raise schema_failure(
+                        "structure_plan_compilation",
+                        path=(*path, "path"),
+                        constraint="entity_grouping",
+                    )
                 grouping = ExplicitRecordGrouping(
                     records=tuple(
                         tuple(catalog.resolve(ref) for ref in record)
@@ -187,6 +224,7 @@ def compile_plan(
                     parent_entity_id=entity.parent_entity_id,
                 )
             )
+        path = ("plan",)
         evidence = tuple(
             dict.fromkeys(ref for field in fields for ref in field.source_refs)
         )
@@ -201,7 +239,7 @@ def compile_plan(
             producer=ProducerMetadata(
                 component_id="llm_structure_analyzer",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             semantic_analysis=provenance,
             fields=tuple(fields),
@@ -219,10 +257,18 @@ def compile_plan(
             any(value is not None for value in row_values)
             or proposed.repeated_header_rows
         ):
-            raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+            raise schema_failure(
+                "structure_plan_compilation",
+                path=("plan", "header_row"),
+                constraint="tabular_rows_only",
+            )
         if proposed.kind in {"tabular", "tree"}:
             if proposed.root_ref is None or proposed.scope:
-                raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                raise schema_failure(
+                    "structure_plan_compilation",
+                    path=("plan", "root_ref"),
+                    constraint="root_scope",
+                )
             root = catalog.resolve(proposed.root_ref)
             if proposed.kind == "tabular":
                 plan = TabularParsePlan.model_validate(
@@ -243,7 +289,11 @@ def compile_plan(
                     if entity.parent_entity_id is None
                 ]
                 if len(roots) != 1:
-                    raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                    raise schema_failure(
+                        "structure_plan_compilation",
+                        path=("plan", "entities"),
+                        constraint="single_tree_root",
+                    )
                 paths = [
                     entry.path
                     for entry in catalog.entries.values()
@@ -269,7 +319,11 @@ def compile_plan(
                 )
         else:
             if proposed.root_ref is not None:
-                raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                raise schema_failure(
+                    "structure_plan_compilation",
+                    path=("plan", "root_ref"),
+                    constraint="root_scope",
+                )
             scope = tuple(catalog.resolve(ref) for ref in proposed.scope)
             if proposed.kind == "log":
                 maximum = max(
@@ -288,8 +342,10 @@ def compile_plan(
         if len(plan.canonical_json().encode()) > policy.execution.max_plan_bytes:
             raise LLMProviderError(LLMErrorCode.CONTEXT_LIMIT)
         return plan
+    except ValidationError as error:
+        raise schema_failure("structure_plan_compilation", error, path=path) from None
     except (ValueError, TypeError, RecursionError):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION) from None
+        raise schema_failure("structure_plan_compilation", path=path) from None
 
 
 def complete_scope(plan: ParsePlan, catalog: SemanticSampleCatalog) -> bool:

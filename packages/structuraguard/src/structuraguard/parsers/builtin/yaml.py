@@ -25,8 +25,8 @@ from structuraguard.exceptions import ParserError
 from structuraguard.ports.source import ParseContext, ProbeContext
 
 from ._application_log import has_log_envelopes
-from ._log_detection import single_syslog
 from ._common import probe_lines
+from ._log_detection import single_syslog
 from ._markup import (
     Budget,
     MarkupDocument,

@@ -1,5 +1,7 @@
 """Exact payload approval для structural и document semantic requests."""
 
+from pydantic import ValidationError
+
 from structuraguard.contracts._base import (
     CanonicalValue,
     canonical_json_value,
@@ -16,8 +18,9 @@ from structuraguard.contracts.reports import (
     SecurityScanRequest,
 )
 from structuraguard.contracts.semantic import LLMAnalysisContext
-from structuraguard.exceptions import LLMProviderError
+from structuraguard.exceptions import LLMProviderError, SecurityPolicyError
 from structuraguard.llm import LLMPromptTemplate, LLMResponseSchema
+from structuraguard.llm._diagnostics import schema_failure
 from structuraguard.ports.llm import LLMProvider
 from structuraguard.ports.security import SecurityScanner
 from structuraguard.structure.plan_compilation import reject_active_content
@@ -56,6 +59,13 @@ async def approved_request(
         report = await scanner.scan(scan)
     except TimeoutError:
         raise
+    except SecurityPolicyError as error:
+        code = (
+            LLMErrorCode.INPUT_SCAN_LIMIT
+            if error.error_code == "SECURITY_LIMIT_EXCEEDED"
+            else LLMErrorCode.POLICY_DENIED
+        )
+        raise LLMProviderError(code) from None
     except BaseException as error:
         if not isinstance(error, Exception):
             raise
@@ -147,5 +157,9 @@ def checked_output(
             raise ValueError
         reject_active_content(result.output_json)
         return result
+    except ValidationError as error:
+        raise schema_failure("provider_adapter", error) from None
     except (ValueError, TypeError, AttributeError, RecursionError):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION) from None
+        raise schema_failure(
+            "provider_adapter", constraint="response_binding"
+        ) from None

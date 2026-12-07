@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
 
+from pydantic import ValidationError
+
 from structuraguard.contracts._base import canonical_sha256_value
 from structuraguard.contracts.common import (
     IssueSeverity,
@@ -20,6 +22,7 @@ from structuraguard.contracts.document_semantics import (
     SourceTextSpan,
 )
 from structuraguard.contracts.llm import LLMErrorCode, LLMPlanProvenance
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 from structuraguard.contracts.parsing import (
     DocumentParsePlan,
     ParseEntity,
@@ -30,6 +33,8 @@ from structuraguard.contracts.semantic import LLMAnalysisContext, ParsingPolicy
 from structuraguard.contracts.source import ExtractedDatasetManifest
 from structuraguard.exceptions import LLMProviderError
 from structuraguard.llm import LLMPromptTemplate, LLMResponseSchema
+from structuraguard.llm._boundary import sanitized_provider_error
+from structuraguard.llm._diagnostics import schema_failure
 from structuraguard.ports.llm import LLMProvider
 from structuraguard.ports.security import SecurityScanner
 from structuraguard.structure.chunking import ChunkedSource, DocumentChunk
@@ -123,7 +128,9 @@ def ground_span(span: QuotedSpan, chunk: DocumentChunk) -> SourceTextSpan:
         or span.end > len(fragment.text)
         or fragment.text[span.start : span.end] != span.quote
     ):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+        raise schema_failure(
+            "document_grounding", path=("spans",), constraint="exact_quote"
+        )
     return SourceTextSpan(
         source_ref=fragment.ref,
         start=fragment.start + span.start,
@@ -135,7 +142,9 @@ def ground_span(span: QuotedSpan, chunk: DocumentChunk) -> SourceTextSpan:
 def ground_field(field: DocumentFieldProposal, chunk: DocumentChunk) -> GroundedField:
     spans = tuple(ground_span(span, chunk) for span in field.spans)
     if len(set(spans)) != len(spans):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+        raise schema_failure(
+            "document_grounding", path=("spans",), constraint="unique_spans"
+        )
     return GroundedField(field.name, field.semantic_type, spans)
 
 
@@ -173,7 +182,11 @@ class DocumentEntityExtractor:
         matched = 0
         exhausted = False
 
-        def issue(code: str, refs: tuple[PhysicalSourceRef, ...]) -> None:
+        def issue(
+            code: str,
+            refs: tuple[PhysicalSourceRef, ...],
+            diagnostic: LLMSchemaViolation | None = None,
+        ) -> None:
             explicit_unresolved.update(refs)
             if (
                 code == LLMErrorCode.UNSAFE_CONTENT
@@ -187,6 +200,7 @@ class DocumentEntityExtractor:
                         severity=IssueSeverity.WARNING,
                         message_key=code,
                         source_refs=tuple(dict.fromkeys(refs)),
+                        llm_schema_violation=diagnostic,
                     )
                 )
 
@@ -220,8 +234,10 @@ class DocumentEntityExtractor:
                         suggestion = DocumentEntitySuggestion.model_validate_json(
                             response.output_json, strict=True
                         )
+                    except ValidationError as error:
+                        raise schema_failure("document_response", error) from None
                     except (ValueError, TypeError, RecursionError):
-                        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION) from None
+                        raise schema_failure("document_response") from None
                     if suggestion.chunk_fingerprint != chunk.fingerprint:
                         raise LLMProviderError(LLMErrorCode.UNKNOWN_SOURCE_REFERENCE)
                     generations.append(
@@ -238,9 +254,13 @@ class DocumentEntityExtractor:
                     aliases: dict[str, str] = {}
                     grounded: list[GroundedEntity] = []
                     used_aliases: set[str] = set()
-                    for proposed in suggestion.entities:
+                    for entity_index, proposed in enumerate(suggestion.entities):
                         if proposed.entity_id in aliases:
-                            raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                            raise schema_failure(
+                                "document_grounding",
+                                path=("entities", entity_index, "entity_id"),
+                                constraint="unique_entity_id",
+                            )
                         anchor = ground_span(proposed.anchor, chunk)
                         used_aliases.add(proposed.anchor.ref)
                         used_aliases.update(
@@ -254,7 +274,11 @@ class DocumentEntityExtractor:
                             f.name: ground_field(f, chunk) for f in proposed.fields
                         }
                         if len(fields) != len(proposed.fields):
-                            raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION)
+                            raise schema_failure(
+                                "document_grounding",
+                                path=("entities", entity_index, "fields"),
+                                constraint="unique_field_name",
+                            )
                         order = (
                             chunk.fragments[int(proposed.anchor.ref[1:])].order,
                             anchor.start,
@@ -319,7 +343,8 @@ class DocumentEntityExtractor:
                                     "SEMANTIC_FIELD_LIMIT", (entity.anchor.source_ref,)
                                 )
                 except LLMProviderError as error:
-                    issue(error.error_code, refs)
+                    error = sanitized_provider_error(error)
+                    issue(error.error_code, refs, error.schema_violation)
                     if error.error_code in {
                         LLMErrorCode.BUDGET_EXCEEDED,
                         LLMErrorCode.UNSAFE_CONTENT,
@@ -457,7 +482,7 @@ class DocumentEntityExtractor:
             producer=ProducerMetadata(
                 component_id="document_entity_extractor",
                 component_version="1.0.0",
-                sdk_version="0.3.0",
+                sdk_version="0.4.0",
             ),
             semantic_generations=tuple(generations),
             fields=tuple(fields),

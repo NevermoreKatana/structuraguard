@@ -86,6 +86,19 @@ def reply(content: str = '{"value":"ok"}') -> httpx.Response:
 
 
 @pytest.mark.anyio
+async def test_schema_failure_preserves_stage_path_and_constraint() -> None:
+    async with provider_for(
+        httpx.MockTransport(lambda request: reply('{"value":1}'))
+    ) as provider:
+        with pytest.raises(LLMProviderError) as raised:
+            await provider.generate_structured(request_for())
+    assert raised.value.error_code == LLMErrorCode.SCHEMA_VIOLATION
+    assert raised.value.details["stage"] == "provider_response"
+    assert raised.value.details["path"] == ("value",)
+    assert raised.value.details["constraint"] == "string_type"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("native_schema", [False, True])
 async def test_http_runs_shared_contract_and_separates_untrusted_input(
     native_schema: bool,

@@ -80,6 +80,23 @@ def _aggregate(
             for r in group.relations
         }
     )
+    if options.allow_generic_name_resolution:
+        for choice in decision.columns:
+            key = choice.selected_candidate_id
+            if (
+                key is not None
+                and key in columns
+                and choice.status == "selected"
+                and choice.reason_code in {"SEMANTIC_MATCH", "ENTITY_CONTEXT"}
+                and columns[key].explanation.compatibility == "compatible"
+                and any(
+                    a.candidate_id == key
+                    and Decimal(a.semantic_score) >= Decimal("0.75")
+                    and a.reason_code in {"SEMANTIC_MATCH", "ENTITY_CONTEXT"}
+                    for a in choice.assessments
+                )
+            ):
+                blockers[key].discard("GENERIC_NAME_ONLY")
     validation = {
         key: options.validation_penalty if values - {"CONFUSABLE_NAME"} else Decimal(0)
         for key, values in blockers.items()
@@ -196,7 +213,7 @@ def _aggregate(
             for key in selected:
                 reasons.update(
                     b
-                    for b in columns[key].explanation.blockers
+                    for b in blockers[key]
                     if b not in {"AMBIGUOUS_TARGET", "TARGET_COLLISION"}
                 )
         if ambiguous:

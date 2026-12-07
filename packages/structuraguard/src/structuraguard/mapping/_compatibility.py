@@ -225,20 +225,8 @@ def type_compatibility(
     """Hard mismatch никогда не компенсируется lexical score; конверсий нет."""
     blockers: set[str] = set()
     native_json = json_scalar_compatible(field, column, dialect)
-    if field.inference.status != "resolved" and not native_json:
-        blockers.add("TYPE_EVIDENCE_INCOMPLETE")
-    if any(
-        (r in field.reasons or r in field.inference.reasons)
-        and not (native_json and r == "mixed_kinds")
-        for r in (
-            "mixed_kinds",
-            "locale_ambiguity",
-            "currency_ambiguity",
-            "declared_type_conflict",
-            "parse_issues",
-            "naive_datetime",
-        )
-    ):
+    reasons = set(field.reasons) | set(field.inference.reasons)
+    if reasons & {"parse_issues", "declared_type_conflict"}:
         blockers.add("SOURCE_EVIDENCE_CONFLICT")
     if not column.nullable and field.null_count:
         blockers.add("REQUIRED_VALUE_MISSING")
@@ -284,6 +272,17 @@ def type_compatibility(
     if target == "text" and data_type.length is not None and field.max_length is None:
         blockers.add("LENGTH_VALIDATION_REQUIRED")
     observed = {k.name for k in field.observed_kinds if k.count and k.name != "null"}
+    # Неоднозначность интерпретации не мешает дословному сохранению строки.
+    if not (target == "text" and observed == {"string"}):
+        if field.inference.status != "resolved":
+            blockers.add("TYPE_EVIDENCE_INCOMPLETE")
+        if reasons & {
+            "mixed_kinds",
+            "locale_ambiguity",
+            "currency_ambiguity",
+            "naive_datetime",
+        }:
+            blockers.add("SOURCE_EVIDENCE_CONFLICT")
     if (
         data_type.length is not None
         and field.max_length is not None

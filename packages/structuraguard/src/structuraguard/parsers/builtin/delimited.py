@@ -62,7 +62,7 @@ from ._common import (
 from ._log_detection import has_syslog_envelopes, single_syslog
 
 _SCHEMA_VERSION: Final = "1.1.0"
-_SDK_VERSION: Final = "0.3.0"
+_SDK_VERSION: Final = "0.4.0"
 _PLACEHOLDER_FINGERPRINT: Final = "sha256:" + "0" * 64
 _MAX_INDEXED_REFS: Final = 10_000
 _MAX_TOKENIZER_SLICE_CHARS: Final = 4_096

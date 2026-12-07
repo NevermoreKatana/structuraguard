@@ -13,6 +13,7 @@ from structuraguard.contracts.deterministic_mapping import (
     DeterministicMappingResult,
     FieldCandidates,
     MappingScope,
+    RejectedCandidate,
 )
 from structuraguard.contracts.mapping import MappingCandidate
 from structuraguard.contracts.profiling import NormalizedDataProfile
@@ -22,6 +23,10 @@ from ._inputs import Budget, bounded_size, failure
 from ._ranking import Source, TopCandidates
 from ._scores import candidate_status, difference, final_score
 
+type RetainedField = tuple[
+    Source, TopCandidates, set[str], tuple[RejectedCandidate, ...], int
+]
+
 
 def build_result(
     profile: NormalizedDataProfile,
@@ -29,11 +34,11 @@ def build_result(
     scope: MappingScope,
     semantic: DatabaseSemanticCatalog,
     options: DeterministicMappingOptions,
-    retained: list[tuple[Source, TopCandidates, set[str]]],
+    retained: list[RetainedField],
     budget: Budget,
 ) -> DeterministicMappingResult:
     contenders = {}
-    for source, top, _ in retained:
+    for source, top, _, _, _ in retained:
         ordered = top.ordered()
         if not ordered:
             continue
@@ -60,7 +65,7 @@ def build_result(
     producer = ProducerMetadata(
         component_id="mapping.deterministic",
         component_version="1.0.1",
-        sdk_version="0.3.0",
+        sdk_version="0.4.0",
     )
     bindings = {
         "source": profile.source.source_fingerprint,
@@ -79,7 +84,8 @@ def build_result(
     }
     results = []
     result_bytes = 0
-    for source, top, reasons in retained:
+    for source, top, rejected_reasons, rejected, rejection_count in retained:
+        reasons: set[str] = set()
         ordered = top.ordered()
         gap = (
             difference(ordered[0].score, ordered[1].score) if len(ordered) > 1 else None
@@ -144,6 +150,7 @@ def build_result(
             )
         status: str = "unmapped"
         if candidates:
+            reasons.update(explanations[0].blockers)
             status = candidate_status(
                 candidates[0].confidence,
                 explanations[0].compatibility,
@@ -151,6 +158,7 @@ def build_result(
                 options,
             )
         else:
+            reasons.update(rejected_reasons)
             reasons.add("NO_ADMISSIBLE_CANDIDATES")
         field_result = FieldCandidates.model_validate(
             {
@@ -163,6 +171,8 @@ def build_result(
                 "competitor_count": top.count,
                 "tie_count": top.tie_count,
                 "reasons": tuple(sorted(reasons)),
+                "rejected_candidates": rejected,
+                "rejection_count": rejection_count,
             }
         )
         result_bytes += bounded_size(field_result, options.max_result_bytes)

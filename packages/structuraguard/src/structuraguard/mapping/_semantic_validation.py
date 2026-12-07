@@ -1,14 +1,15 @@
 """Модель не расширяет candidate set и не подтверждает корректность своих refs."""
 
-from structuraguard.contracts.llm import LLMErrorCode
+from pydantic import ValidationError
+
 from structuraguard.contracts.semantic_mapping import (
     SemanticAssessment,
     SemanticMappingCandidateSet,
     SemanticMappingDecision,
     SemanticMappingOptions,
 )
-from structuraguard.exceptions import LLMProviderError
 from structuraguard.llm._content import reject_active_content
+from structuraguard.llm._diagnostics import schema_failure
 from structuraguard.llm._structured import parse_object
 
 from ._inputs import bounded_size, failure
@@ -48,8 +49,10 @@ def validate_decision(
         bounded_size(parsed, options.max_response_bytes * 64)
         reject_active_content(raw)
         decision = SemanticMappingDecision.model_validate_json(raw, strict=True)
+    except ValidationError as error:
+        raise schema_failure("semantic_mapping_response", error) from None
     except (ValueError, TypeError, RecursionError):
-        raise LLMProviderError(LLMErrorCode.SCHEMA_VIOLATION) from None
+        raise schema_failure("semantic_mapping_response") from None
     if (
         decision.group_id != group.group_id
         or decision.candidate_set_fingerprint != group.fingerprint

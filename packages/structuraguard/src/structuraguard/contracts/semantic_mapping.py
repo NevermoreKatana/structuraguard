@@ -50,7 +50,9 @@ ResponseRetention = Literal["metadata_only", "validated_decision"]
 class SemanticMappingOptions(SensitiveMappingContract):
     """Задать бюджеты подготовки/ответа, веса, пороги и retention M10 без I/O.
 
-    top_k ограничивает candidates до LLM; max_entities/max_fields/max_relations
+    top_k задаёт первоначальный набор; max_expanded_candidates ограничивает
+    дополнительную оценку значимого скрытого хвоста (не больше 10).
+    max_entities/max_fields/max_relations
     относятся к одной группе, max_groups — к вызову. max_seconds ограничивает
     подготовку либо весь propose; общий бюджет router действует дополнительно.
     llm_weight задаёт долю проверенного семантического сигнала модели (default 1);
@@ -62,9 +64,14 @@ class SemanticMappingOptions(SensitiveMappingContract):
     response_retention сохраняет проверенный decision либо только его metadata;
     raw response не сохраняется ни в одном режиме. Локальные candidates остаются
     чувствительными. Все численные ограничения можно менять внутри ceilings.
+
+    allow_generic_name_resolution разрешает снять только GENERIC_NAME_ONLY
+    для совместимого выбранного SEMANTIC_MATCH/ENTITY_CONTEXT с model score >= 0.75.
+    Default false; остальные blockers и проверки остаются обязательными.
     """
 
     top_k: Annotated[PositiveInt, Field(le=10)] = 5
+    max_expanded_candidates: Annotated[PositiveInt, Field(le=10)] = 10
     max_groups: Annotated[PositiveInt, Field(le=64)] = 32
     max_entities: Annotated[PositiveInt, Field(le=8)] = 8
     max_fields: Annotated[PositiveInt, Field(le=32)] = 32
@@ -82,9 +89,14 @@ class SemanticMappingOptions(SensitiveMappingContract):
     validation_penalty: Score = Decimal("0.10")
     security_penalty: Score = Decimal("0.20")
     response_retention: ResponseRetention = "validated_decision"
+    allow_generic_name_resolution: StrictBool = Field(
+        default=False, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _thresholds(self) -> Self:
+        if self.max_expanded_candidates < self.top_k:
+            raise ValueError("Предел расширения не может быть меньше top_k")
         if self.review_threshold >= self.auto_threshold or not self.ambiguity_margin:
             raise ValueError("Некорректные пороги semantic mapping")
         return self

@@ -39,6 +39,7 @@ def test_mapper_imports_only_contracts_domain_and_explicit_pure_dependencies() -
         "_semantic_validation.py": {
             "structuraguard.llm._structured",
             "structuraguard.llm._content",
+            "structuraguard.llm._diagnostics",  # Чистая проекция ValidationError.
         },
         "semantic.py": {
             "structuraguard.llm",

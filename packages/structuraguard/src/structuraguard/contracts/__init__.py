@@ -99,6 +99,7 @@ from structuraguard.contracts.deterministic_mapping import (
     MappingSafeSummary,
     MappingScope,
     MappingWeights,
+    RejectedCandidate,
 )
 from structuraguard.contracts.document_semantics import (
     DocumentEntityProposal,
@@ -127,6 +128,7 @@ from structuraguard.contracts.llm import (
     LLMRoutingMode,
     LLMRoutingPolicy,
 )
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 from structuraguard.contracts.mapping import (
     FieldMapping,
     MappingCandidate,
@@ -437,6 +439,7 @@ __all__ = (
     "LLMRoutePolicy",
     "LLMRoutingMode",
     "LLMRoutingPolicy",
+    "LLMSchemaViolation",
     "LLMStructurePolicy",
     "LLMStructureSuggestion",
     "LineRangeLocation",
@@ -530,6 +533,7 @@ __all__ = (
     "RecordValidationLimits",
     "RecordValidationResult",
     "ReferenceKey",
+    "RejectedCandidate",
     "RequiredIfRule",
     "RuleField",
     "RuleReference",

@@ -1,9 +1,11 @@
 """Run-scoped semantic mapper поверх M9 и существующего M6 router."""
 
 import asyncio
+from decimal import Decimal
+from hashlib import sha256
 
 from structuraguard.contracts._base import canonical_sha256_value
-from structuraguard.contracts.common import PipelineStatus
+from structuraguard.contracts.common import DataClassification, PipelineStatus
 from structuraguard.contracts.database import CatalogColumnRef, DatabaseCatalog
 from structuraguard.contracts.deterministic_mapping import (
     DeterministicMappingOptions,
@@ -20,11 +22,17 @@ from structuraguard.contracts.reports import (
 from structuraguard.contracts.semantic_catalog import DatabaseSemanticCatalog
 from structuraguard.contracts.semantic_mapping import (
     SemanticGroupResult,
+    SemanticMappingCandidateSet,
     SemanticMappingContext,
     SemanticMappingOptions,
+    SemanticMappingPreparation,
     SemanticMappingResult,
 )
-from structuraguard.exceptions import LLMProviderError, MappingError
+from structuraguard.exceptions import (
+    LLMProviderError,
+    MappingError,
+    SecurityPolicyError,
+)
 from structuraguard.llm import PolicyAwareLLMRouter
 from structuraguard.ports.security import SecurityScanner
 from structuraguard.profiling.pii import maximum_classification
@@ -141,6 +149,13 @@ class LLMSemanticMapper:
             report = await self._scanner.scan(scan)
         except TimeoutError:
             raise LLMProviderError(LLMErrorCode.TIMEOUT) from None
+        except SecurityPolicyError as error:
+            code = (
+                LLMErrorCode.INPUT_SCAN_LIMIT
+                if error.error_code == "SECURITY_LIMIT_EXCEEDED"
+                else LLMErrorCode.POLICY_DENIED
+            )
+            raise LLMProviderError(code) from None
         except asyncio.CancelledError:
             raise asyncio.CancelledError from None
         except BaseException as error:
@@ -188,6 +203,73 @@ class LLMSemanticMapper:
         ):
             raise LLMProviderError(LLMErrorCode.POLICY_DENIED) from None
 
+    async def _evaluate_group(
+        self,
+        group: SemanticMappingCandidateSet,
+        classification: DataClassification,
+        deadline: float,
+    ) -> SemanticGroupResult:
+        payload_hash = "sha256:" + sha256(group.payload_json.encode()).hexdigest()
+        scan = SecurityScanRequest(
+            request_id="semantic_" + group.group_id + "_" + payload_hash[-16:],
+            run_id=self._context.run_id,
+            purpose="llm_input",
+            content_fingerprint=group.columns[0].mapping.source_fingerprint,
+            payload_json=group.payload_json,
+            payload_fingerprint=payload_hash,
+            data_classification=classification,
+            routing_policy_id=self._router.policy.policy_id,
+            routing_policy_fingerprint=self._router.policy_fingerprint,
+            redaction_fingerprint=canonical_sha256_value(
+                {"version": "semantic_masking_v2", "payload": payload_hash}
+            ),
+        )
+        check_deadline(deadline)
+        try:
+            request = await self._approved_request(scan)
+        except LLMProviderError as error:
+            if error.error_code != LLMErrorCode.SECURITY_REVIEW_REQUIRED:
+                raise
+            return SemanticGroupResult(
+                candidates=group,
+                decision=None,
+                choices=(),
+                confidence=Decimal(0),
+                ambiguous=True,
+                reasons=("SECURITY_INJECTION_REVIEW",),
+                prompt=semantic_mapping_prompt().identity,
+                calls=(),
+                action="confirm",
+            )
+        start = len(self._router.calls)
+        check_deadline(deadline)
+        response = await self._router.generate_structured(request)
+        check_deadline(deadline)
+        decision = validate_decision(response.output_json, group, self._options)
+        check_deadline(deadline)
+        choices, confidence, ambiguous, reasons = aggregate(
+            group,
+            decision,
+            self._options,
+            security_warning=request.security_approval.report.status
+            is PipelineStatus.COMPLETED_WITH_WARNINGS,
+        )
+        # Lookup разрешён только после schema/membership/FK validation, до retention.
+        return SemanticGroupResult(
+            candidates=group,
+            decision=decision
+            if self._options.response_retention == "validated_decision"
+            else None,
+            choices=choices,
+            confidence=confidence,
+            ambiguous=ambiguous,
+            reasons=reasons,
+            prompt=semantic_mapping_prompt().identity,
+            calls=self._router.calls[start:],
+            action=proposal_action(tuple(c.action for c in choices), reasons),
+            security_report_fingerprint=request.security_approval.report_fingerprint,
+        )
+
     async def _propose(
         self,
         profile: NormalizedDataProfile,
@@ -196,9 +278,6 @@ class LLMSemanticMapper:
         semantic_catalog: DatabaseSemanticCatalog | None,
         deadline: float,
     ) -> SemanticMappingResult:
-        from decimal import Decimal
-        from hashlib import sha256
-
         prepared = await prepare_semantic_mapping(
             profile,
             catalog,
@@ -213,6 +292,8 @@ class LLMSemanticMapper:
             self._context.metadata_classification,
         )
         groups = []
+        expanded: SemanticMappingPreparation | None = None
+        expansion_available = True
         selected_targets: list[CatalogColumnRef] = []
         # Registry validation относится к trusted schema, а не к данным модели.
         schema = semantic_mapping_response_schema()
@@ -239,74 +320,75 @@ class LLMSemanticMapper:
                     )
                 )
                 continue
-            payload_hash = "sha256:" + sha256(group.payload_json.encode()).hexdigest()
-            scan = SecurityScanRequest(
-                request_id="semantic_" + group.group_id + "_" + payload_hash[-16:],
-                run_id=self._context.run_id,
-                purpose="llm_input",
-                content_fingerprint=group.columns[0].mapping.source_fingerprint,
-                payload_json=group.payload_json,
-                payload_fingerprint=payload_hash,
-                data_classification=classification,
-                routing_policy_id=self._router.policy.policy_id,
-                routing_policy_fingerprint=self._router.policy_fingerprint,
-                redaction_fingerprint=canonical_sha256_value(
-                    {"version": "semantic_masking_v2", "payload": payload_hash}
-                ),
-            )
-            check_deadline(deadline)
-            try:
-                request = await self._approved_request(scan)
-            except LLMProviderError as error:
-                if error.error_code != LLMErrorCode.SECURITY_REVIEW_REQUIRED:
-                    raise
-                groups.append(
-                    SemanticGroupResult(
-                        candidates=group,
-                        decision=None,
-                        choices=(),
-                        confidence=Decimal(0),
-                        ambiguous=True,
-                        reasons=("SECURITY_INJECTION_REVIEW",),
-                        prompt=semantic_mapping_prompt().identity,
-                        calls=(),
-                        action="confirm",
-                    )
-                )
-                continue
+            groups.append(await self._evaluate_group(group, classification, deadline))
+        # Сначала обязательные группы: расширение расходует только остаток бюджета.
+        for index, evaluated in enumerate(groups):
+            group = evaluated.candidates
             start = len(self._router.calls)
-            check_deadline(deadline)
-            response = await self._router.generate_structured(request)
-            check_deadline(deadline)
-            decision = validate_decision(response.output_json, group, self._options)
-            check_deadline(deadline)
-            choices, confidence, ambiguous, reasons = aggregate(
-                group,
-                decision,
-                self._options,
-                security_warning=request.security_approval.report.status
-                is PipelineStatus.COMPLETED_WITH_WARNINGS,
-            )
-            # Lookup разрешён только после schema/membership/FK validation, до retention.
-            selected = {c.selected_candidate_id for c in decision.columns}
-            selected_targets.extend(
-                c.mapping.target for c in group.columns if c.candidate_id in selected
-            )
-            groups.append(
-                SemanticGroupResult(
-                    candidates=group,
-                    decision=decision
-                    if self._options.response_retention == "validated_decision"
-                    else None,
-                    choices=choices,
-                    confidence=confidence,
-                    ambiguous=ambiguous,
-                    reasons=reasons,
-                    prompt=semantic_mapping_prompt().identity,
-                    calls=self._router.calls[start:],
-                    action=proposal_action(tuple(c.action for c in choices), reasons),
-                    security_report_fingerprint=request.security_approval.report_fingerprint,
+            if (
+                expansion_available
+                and {"UNASSESSED_COMPETITOR", "CANDIDATES_PRUNED"}
+                & set(evaluated.reasons)
+                and self._options.max_expanded_candidates
+                > min(
+                    self._options.top_k,
+                    self._ranking_options.top_k
+                    if self._ranking_options
+                    else self._options.top_k,
                 )
+            ):
+                try:
+                    if expanded is None:
+                        expanded = await prepare_semantic_mapping(
+                            profile,
+                            catalog,
+                            scope=scope,
+                            semantic_catalog=semantic_catalog,
+                            options=self._options.model_copy(
+                                update={"top_k": self._options.max_expanded_candidates}
+                            ),
+                            ranking_options=(
+                                self._ranking_options or DeterministicMappingOptions()
+                            ).model_copy(
+                                update={"top_k": self._options.max_expanded_candidates}
+                            ),
+                        )
+                    larger = next(
+                        g for g in expanded.groups if g.group_id == group.group_id
+                    )
+                    if {
+                        (c.mapping.source, c.mapping.target) for c in larger.columns
+                    } != {
+                        (c.mapping.source, c.mapping.target) for c in group.columns
+                    } or len(larger.relations) > len(group.relations):
+                        evaluated = await self._evaluate_group(
+                            larger, classification, deadline
+                        )
+                except MappingError as error:
+                    if error.error_code != "MAPPING_LIMIT_EXCEEDED":
+                        raise
+                    expansion_available = False
+                except LLMProviderError as error:
+                    if error.error_code not in {
+                        LLMErrorCode.BUDGET_EXCEEDED,
+                        LLMErrorCode.CONTEXT_LIMIT,
+                    }:
+                        raise
+                    if error.error_code == LLMErrorCode.BUDGET_EXCEEDED:
+                        expansion_available = False
+            groups[index] = evaluated.model_copy(
+                update={"calls": (*groups[index].calls, *self._router.calls[start:])}
+            )
+        for evaluated in groups:
+            selected = {
+                key
+                for choice in evaluated.choices
+                for key in choice.selected_candidate_ids
+            }
+            selected_targets.extend(
+                c.mapping.target
+                for c in evaluated.candidates.columns
+                if c.candidate_id in selected
             )
         if len(set(selected_targets)) != len(selected_targets):
             raise failure(

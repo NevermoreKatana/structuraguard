@@ -1,8 +1,9 @@
 """Bounded физические selections: общий проход validator/executor, без I/O."""
 
+import re
 from collections import defaultdict
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from structuraguard.contracts._base import canonical_sha256_value
 from structuraguard.contracts.analysis import (
@@ -30,6 +31,7 @@ from structuraguard.contracts.execution import (
     PhysicalValueOrigin,
     SelectionOperation,
 )
+from structuraguard.contracts.normalization import NormalizationPolicy, NormalizerSpec
 from structuraguard.contracts.parsing import (
     DocumentBlockGrouping,
     DocumentParsePlan,
@@ -48,6 +50,7 @@ from structuraguard.contracts.parsing import (
     TreePathSelector,
     _iter_plan_refs,
 )
+from structuraguard.contracts.profiling import LocalePolicy
 from structuraguard.contracts.source import (
     ExtractedBatch,
     ExtractedBlock,
@@ -61,6 +64,7 @@ from structuraguard.exceptions import (
     SecurityPolicyError,
     StructuralProfilingError,
 )
+from structuraguard.normalization import NormalizerRegistry
 from structuraguard.structure._log_json import (
     JsonValue,
     decode_log_json,
@@ -79,6 +83,7 @@ class SelectedValue:
     normalized: NormalizedScalar
     origins: tuple[PhysicalValueOrigin, ...]
     operation: SelectionOperation = SelectionOperation.COPY
+    conversions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,12 +136,63 @@ class _RecordBudget:
         self.options = options
         self.items = 0
         self.size = 0
+        self.normalizers = (
+            NormalizerRegistry.with_builtins().snapshot()
+            if options.normalize_semantic_types
+            else None
+        )
 
     def entity(self) -> None:
         self.items += 1
         self._check()
 
     def append(self, values: list[SelectedValue], value: SelectedValue) -> None:
+        if self.normalizers is not None and value.normalized.kind != "null":
+            kind = value.field.semantic_type
+            normalizer = "decimal" if kind == "number" else kind
+            if normalizer in {
+                "boolean",
+                "integer",
+                "decimal",
+                "date",
+                "datetime",
+            } and not (
+                kind == "number"
+                and value.normalized.kind in {"number", "integer", "decimal"}
+            ):
+                if (
+                    normalizer == "decimal"
+                    and isinstance(value.normalized, StringScalar)
+                    and re.fullmatch(r"[+-]?0[0-9]+", value.normalized.value)
+                ):
+                    raise failure(
+                        "semantic_type_conversion",
+                        code="NORMALIZATION_LOSSY_CONVERSION",
+                    )
+                locale_hint = (value.field.locale_hint or "").replace("-", "_")
+                locale = next(
+                    (item for item in LocalePolicy if item.value == locale_hint),
+                    LocalePolicy.UNSPECIFIED,
+                )
+                converted = self.normalizers.normalize(
+                    value.normalized,
+                    steps=(NormalizerSpec(normalizer_id=normalizer),),
+                    policy=NormalizationPolicy(locale=locale),
+                )
+                if not converted.accepted:
+                    raise failure(
+                        "semantic_type_conversion", code=converted.issues[0].code
+                    )
+                assert not isinstance(converted.normalized_value, BytesScalar)
+                value = replace(
+                    value,
+                    normalized=converted.normalized_value,
+                    conversions=tuple(
+                        change.operation
+                        for step in converted.steps
+                        for change in step.output.transformations
+                    ),
+                )
         if value.field.semantic_type == "money" and value.normalized.kind != "decimal":
             raise failure("money_requires_native_decimal")
         self.items += len(value.origins) + 1

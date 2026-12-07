@@ -78,11 +78,16 @@ async def create(
         semantic: SemanticMappingResult | None = None
         routing = run.dependencies.routing
         if (
-            len(selected) != len(ranked.fields)
+            (
+                len(selected) != len(ranked.fields)
+                or run.dependencies.parsing.mode.value == "llm_first"
+            )
             and routing
             and routing.mode is not LLMRoutingMode.NO_LLM
             and run.dependencies.parsing.mode.value != "deterministic"
         ):
+            if run.dependencies.parsing.mode.value == "llm_first":
+                selected = ()
             if run.scanner is None:
                 await run.stop("LLM_POLICY_DENIED")
             effective = run.resources.llm_policy(routing)

@@ -78,7 +78,7 @@ def test_package_metadata_declares_one_typed_python_312_distribution() -> None:
     project = _as_mapping(document.get("project"), "project")
 
     assert project["name"] == "structuraguard"
-    assert project["version"] == "0.3.0"
+    assert project["version"] == "0.4.0"
     assert project["requires-python"] == ">=3.12"
     assert build_system["build-backend"] == "hatchling.build"
     assert SOURCE_PACKAGE.is_dir()
@@ -133,5 +133,5 @@ def test_tika_trace_redaction_backend_version_is_pinned() -> None:
 def test_installed_distribution_metadata_matches_the_project() -> None:
     distribution = metadata.distribution("structuraguard")
 
-    assert distribution.version == "0.3.0"
+    assert distribution.version == "0.4.0"
     assert distribution.metadata["Requires-Python"] == ">=3.12"

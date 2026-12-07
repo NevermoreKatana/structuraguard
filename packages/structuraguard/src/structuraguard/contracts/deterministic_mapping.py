@@ -258,6 +258,13 @@ class CandidateExplanation(SensitiveMappingContract):
     identity_evidence: tuple[IdentifierStr, ...] = ()
 
 
+class RejectedCandidate(SensitiveMappingContract):
+    """Причины исключения конкретной альтернативы до ранжирования."""
+
+    target: CatalogColumnRef
+    reasons: tuple[IdentifierStr, ...]
+
+
 class FieldCandidates(SensitiveMappingContract):
     """Сохранить top-k, status и ambiguity одного SemanticFieldRef.
 
@@ -267,6 +274,9 @@ class FieldCandidates(SensitiveMappingContract):
     gap — разница лучших base scores до top-k либо None при отсутствии runner-up.
     competitor_count/tie_count также считаются до pruning. ambiguous отдельно от
     status и сохраняет скрытого runner-up при k=1; это не глобальное назначение полей.
+    reasons относятся к лучшему кандидату, а при unmapped — ко всему полю.
+    rejected_candidates содержат до 10 исключённых targets; rejection_count
+    сохраняет их полное число, даже если диагностика ограничена.
 
     DTO immutable, без I/O; нарушения bindings дают pydantic.ValidationError.
     Даже auto_candidate не является MappingPlan или разрешением на импорт.
@@ -281,9 +291,20 @@ class FieldCandidates(SensitiveMappingContract):
     competitor_count: NonNegativeInt
     tie_count: NonNegativeInt = 0
     reasons: tuple[IdentifierStr, ...] = ()
+    rejected_candidates: Annotated[
+        tuple[RejectedCandidate, ...], Field(max_length=10)
+    ] = Field(default=(), exclude_if=lambda value: not value)
+    rejection_count: NonNegativeInt = Field(
+        default=0, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _binding(self) -> Self:
+        if self.rejection_count < len(self.rejected_candidates) or any(
+            rejected.target in {candidate.target for candidate in self.candidates}
+            for rejected in self.rejected_candidates
+        ):
+            raise ValueError("Rejected candidate binding mismatch")
         if tuple(c.candidate_id for c in self.candidates) != tuple(
             e.candidate_id for e in self.explanations
         ):

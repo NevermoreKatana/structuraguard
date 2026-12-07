@@ -48,7 +48,7 @@ from ._common import (
 )
 
 _SCHEMA_VERSION: Final = "1.1.0"
-_SDK_VERSION: Final = "0.3.0"
+_SDK_VERSION: Final = "0.4.0"
 _PLACEHOLDER_FINGERPRINT: Final = "sha256:" + "0" * 64
 _MAX_INDEXED_REFS: Final = 10_000
 _CHECKPOINT_CHARS: Final = 4_096

@@ -34,6 +34,7 @@ _ALLOWED_EXTERNAL_ROOTS = {
             "collections",
             "hashlib",
             "heapq",
+            "unicodedata",  # Нормализация имён колонок, без I/O.
             "dataclasses",  # M12: frozen key semantics, без I/O.
             "uuid",  # M12: UUID parsing, без генерации/randomness.
             "typing",

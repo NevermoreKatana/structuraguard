@@ -94,6 +94,14 @@ async def test_llm_first_reports_rejected_json_selector_at_the_source_line() -> 
     ) as session:
         analysis = await session.analyze_structure()
         assert any(issue.code == "LLM_SCHEMA_VIOLATION" for issue in analysis.issues)
+        diagnostic = next(
+            i.llm_schema_violation
+            for i in analysis.issues
+            if i.code == "LLM_SCHEMA_VIOLATION"
+        )
+        assert (
+            diagnostic is not None and diagnostic.stage == "structure_plan_validation"
+        )
         assert analysis.execution_issue is not None
         assert analysis.execution_issue.reason == "log_json_path_missing"
         assert analysis.execution_issue.field_id == field.field_id

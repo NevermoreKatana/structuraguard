@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from pydantic import ValidationError as ModelError
 
@@ -13,6 +14,7 @@ from structuraguard.contracts.normalized import (
     NormalizedDatasetManifest,
 )
 from structuraguard.contracts.profiling import NormalizedDataProfile
+from structuraguard.contracts.provenance import ProvenancePolicy
 from structuraguard.contracts.record_validation import (
     ValidationCell,
     ValidationDataset,
@@ -21,6 +23,7 @@ from structuraguard.contracts.record_validation import (
 from structuraguard.exceptions import LoadError, MappingError
 from structuraguard.mapping._inputs import bounded_size
 from structuraguard.profiling import NormalizedDataProfiler
+from structuraguard.validation.provenance import ProvenanceValidator
 
 
 def failure(code: str) -> LoadError:
@@ -61,8 +64,8 @@ async def prepare(
     """Перепроверить EOF/hashes и построить target rows до DB I/O.
 
     Несколько entity типов в одной target row требуют отдельного правила join и
-    отклоняются. Copy values поддержаны; replay преобразований относится к M12
-    coordinator и не подменяется hash или внешним ValidationReport.
+    отклоняются. Преобразования и text spans требуют независимого M12 replay
+    по parse_evidence; hash либо внешний ValidationReport его не заменяют.
     """
     request = checked(request, DryRunRequest, max_bytes)
     batches = request.batches
@@ -75,6 +78,30 @@ async def prepare(
         raise failure("DRY_RUN_INPUT_INVALID") from None
     if manifest.record_count > max_records:
         raise failure("SECURITY_LIMIT_EXCEEDED")
+    replay_verified = False
+    evidence = request.parse_evidence
+    if evidence is not None:
+        report = await ProvenanceValidator(
+            policy=ProvenancePolicy(), parse_options=evidence.options
+        ).validate(
+            batches,
+            source_batches=evidence.source_batches,
+            plan=evidence.plan,
+            context=evidence.context,
+            generated_at=datetime.now(UTC),
+        )
+        expected_values = sum(
+            len(e.values) for b in batches for r in b.records for e in r.entities
+        )
+        replay_verified = (
+            evidence.plan.plan.fingerprint == manifest.parse_plan_fingerprint
+            and report.invalid_records == 0
+            and report.valid_records == manifest.record_count
+            and report.verified_values == expected_values
+            and not report.issues
+        )
+        if not replay_verified:
+            raise failure("DRY_RUN_PROVENANCE_UNVERIFIED")
     mappings: dict[str, list[FieldMapping]] = {}
     for mapping in request.mapping.mappings:
         mappings.setdefault(mapping.target.table_id, []).append(mapping)
@@ -99,10 +126,12 @@ async def prepare(
                         value = values.get(m.source.field_name)
                         if value is None:
                             continue
-                        if (
-                            value.issue_codes
-                            or value.transformations
-                            or value.raw_value != value.normalized_value
+                        if value.issue_codes or (
+                            not replay_verified
+                            and (
+                                value.transformations
+                                or value.raw_value != value.normalized_value
+                            )
                         ):
                             raise failure("DRY_RUN_PROVENANCE_UNVERIFIED")
                         cells.append(

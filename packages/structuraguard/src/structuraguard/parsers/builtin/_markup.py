@@ -403,7 +403,7 @@ async def markup_batches(
                 producer=ProducerMetadata(
                     component_id=budget.adapter_id,
                     component_version="1.0.0",
-                    sdk_version="0.3.0",
+                    sdk_version="0.4.0",
                 ),
                 parser_options_fingerprint=options,
                 batches=tuple(summaries),

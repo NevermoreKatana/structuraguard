@@ -11,6 +11,7 @@ from structuraguard.contracts.llm import (
     LLMErrorCode,
     LLMExecutionEnvironment,
 )
+from structuraguard.contracts.llm_diagnostics import LLMSchemaViolation
 from structuraguard.contracts.reports import (
     LLMRequest,
     LLMResponse,
@@ -21,12 +22,23 @@ from structuraguard.ports.llm import LLMProvider
 
 
 def sanitized_provider_error(error: LLMProviderError) -> LLMProviderError:
-    """Сохранить только allowlisted code чужой ошибки, без notes/cause/call/details."""
+    """Сохранить закрытый code и перепроверенную schema diagnostic без raw details."""
     try:
         code = LLMErrorCode(error.error_code)
     except (ValueError, TypeError):
         code = LLMErrorCode.INVALID_RESPONSE
-    return LLMProviderError(code)
+    diagnostic = None
+    if code is LLMErrorCode.SCHEMA_VIOLATION:
+        diagnostic = LLMSchemaViolation(stage="provider_adapter")
+        value = getattr(error, "schema_violation", None)
+        if type(value) is LLMSchemaViolation:
+            try:
+                diagnostic = LLMSchemaViolation.model_validate(
+                    value.model_dump(warnings="error")
+                )
+            except (ValueError, TypeError, RecursionError):
+                diagnostic = LLMSchemaViolation(stage="provider_adapter")
+    return LLMProviderError(code, schema_violation=diagnostic)
 
 
 async def checked_generation(provider: LLMProvider, request: LLMRequest) -> LLMResponse:
